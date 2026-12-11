@@ -1,0 +1,136 @@
+[project]
+name = "adaptive_gold_trader"
+version = "1.0.0"
+description = "Adaptive Gold Trader - Automated XAU/USD trading system for MetaTrader 5"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Proprietary" }
+
+[project.dependencies]
+# MetaTrader 5 integration
+metaapi-cloud-sdk = { version = ">=1.0.0", optional = true }
+# Configuration and environment
+python-dotenv = ">=1.0.0"
+pydantic = ">=2.7.0"
+pydantic-settings = ">=2.2.0"
+# Data handling
+pandas = ">=2.2.0"
+numpy = ">=1.26.0"
+# Database
+sqlalchemy = ">=2.0.0"
+alembic = ">=1.13.0"
+# Async
+anyio = ">=4.0.0"
+# Logging
+structlog = ">=24.0.0"
+# API
+fastapi = ">=0.110.0"
+uvicorn = ">=0.29.0"
+
+[project.optional-dependencies]
+mt5 = [
+    "MetaTrader5==5.0.4580",
+]
+test = [
+    "pytest>=8.2.0",
+    "pytest-asyncio>=0.23.0",
+    "pytest-cov>=4.1.0",
+    "pytest-mock>=3.12.0",
+    "hypothesis>=6.100.0",
+    "freezegun>=1.2.0",
+]
+lint = [
+    "ruff>=0.4.0",
+]
+type = [
+    "mypy>=1.10.0",
+    "types-python-dateutil>=2.8.0",
+]
+
+[project.optional-dependencies.dev]
+adaptive_gold-trader = [
+    "adaptive_gold_trader[mt5,test,lint,type]",
+]
+
+[build-system]
+requires = ["hatchling>=1.0.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["app"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "UP", "B", "C4", "DTZ", "T20", "PERF", "SIM", "TRY", "RUF"]
+ignore = ["E501", "B008", "N806", "N815", "N818"]
+unfixable = ["F401", "F402", "F403", "F404", "F405", "F406", "F407"]
+fixable = ["F", "I", "E", "N", "UP", "B", "C4", "DTZ", "T20", "PERF", "SIM", "TRY", "RUF"]
+isort = { known-first-party = ["app"], force-sort-within-sections = true }
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = true
+preview = true
+
+[tool.mypy]
+python_version = "3.12"
+warn_return_any = true
+warn_unused_ignores = true
+disallow_any_generics = true
+check_untyped_defs = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+disallow_untyped_decorators = true
+warn_redundant_casts = true
+warn_unreachable = true
+no_implicit_reexport = true
+strict_equality = true
+ignore_missing_imports = true
+
+["mypy-app.core.*"]
+disallow_any_generics = true
+
+["mypy-app.broker.*"]
+disallow_any_generics = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+addopts = [
+    "-v",
+    "--strict-markers",
+    "--strict-config",
+    "--cov=app",
+    "--cov-report=term-missing",
+    "--cov-report=html:htmlcov",
+    "--cov-fail-under=80",
+]
+markers = [
+    "unit: Unit tests",
+    "integration: Integration tests",
+    "safety: Safety tests",
+    "demo: Demo operation tests",
+]
+filterwarnings = [
+    "error::DeprecationWarning",
+    "error::PendingDeprecationWarning",
+]
+
+[tool.coverage.run]
+source = ["app"]
+omit = ["app/api/*", "app/monitoring/*", "tests/*"]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "raise NotImplementedError",
+    "if __name__ == __main__:",
+]
