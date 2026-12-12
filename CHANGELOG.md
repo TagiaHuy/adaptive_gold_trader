@@ -2,9 +2,72 @@
 
 All notable changes to the Adaptive Gold Trader are documented here.
 
-## [Unreleased] — VTMarkets demo + adaptive per-style bots
+## [Unreleased] — VTMarkets demo + direction bots + self-optimizing strategies
+
+### Changed
+- **Direction bots replace per-style bots**: the bot model is now two
+  independently configurable bots — **Buy bot** (long only) and **Sell bot**
+  (short only) — instead of the scalping / intraday / swing bots. Each bot runs
+  the full signal -> risk -> execute pipeline on its own timeframes but filters
+  signals to its own side; orders are comment-tagged `buy_<regime>` /
+  `sell_<regime>`. Settings load/save and the dashboard "Trading bots" section
+  work per direction bot; legacy style keys in `data/trading_settings.json` are
+  ignored on load.
+- **Position attribution by side**: the engine attributes an open position to
+  the owning bot from the order comment tag, falling back to the position type,
+  so externally opened trades are still managed (confidence, adaptive SL/TP,
+  forecast).
 
 ### Added
+- **Self-optimizing strategies from trade history**: each bot derives a
+  performance weight per strategy from its own closed-trade journal (win rate
+  and profit factor, shrunk toward neutral for small samples) and weights
+  signal selection by it, so the strategies that have historically worked for a
+  bot are preferred without abandoning exploration of weaker ones. Exposed via
+  `GET /api/strategy-weights` and a new "Strategy Optimization" dashboard card
+  (trades, win %, profit factor, expectancy and weight per bot/strategy).
+  Legacy style-tagged journal records are migrated to their direction bot by
+  trade direction.
+- **Per-bot confidence & forecast mechanisms (self-tuning)**: each bot now
+  chooses its own confidence mechanism (weighting entry / trend / profit /
+  forecast into the live confidence score, with its own confidence exit
+  thresholds) and its own price-forecast mechanism (weighting EMA / RSI / MACD /
+  momentum, with its own direction threshold and ATR move multiplier). Options
+  are `balanced` / `trend` / `momentum` / `forecast` for confidence and
+  `balanced` / `trend` / `reversion` / `attack` for forecast, selectable per bot
+  in Settings (plus an "Auto-optimize" toggle). The loop self-tunes the choice
+  over time with an explore-then-exploit bandit over each bot's realised trades
+  (win rate / expectancy per mechanism, switched only past a hysteresis margin).
+  Exposed via `GET /api/mechanisms` and a "Per-Bot Mechanisms" dashboard card;
+  each closed trade is now tagged with its active mechanisms + forecast score.
+- **Adaptive trade & risk management**: a fully configurable framework for
+  stops, sizing and risk:
+  - **Adaptive SL/TP** (`app/risk/adaptive.py`): ATR-percentile volatility
+    regime (Low / Normal / High) scales stop distance; stops anchor to swing
+    highs/lows + support/resistance with a regime-scaled ATR buffer, and
+    targets clear a configurable reward:risk ratio from the opposite structure
+    (never below the ratio), so the target is structure/volatility driven.
+  - **Dynamic position sizing** (`PositionSizer`): fixed-fractional risk —
+    volume is derived **only** from the stop distance, so a wider SL yields a
+    smaller position and the monetary risk stays at the configured % of equity.
+    Spread, slippage and per-lot commission are folded into the worst-case loss
+    estimate so realised loss at SL cannot exceed budget; the per-trade cap is
+    enforced and risk never increases when the SL narrows.
+  - **Full risk pipeline threading**: `RiskManager.assess` now accepts
+    per-trade risk %, slippage, spread, commission and an R:R override flowing
+    into sizing, margin and exposure checks (contract size, tick value,
+    min/max lot, lot step, margin, max exposure all remain enforced).
+  - **Configurable params** (`risk_params` in settings): risk %/trade, R:R,
+    slippage, commission, low/high vol multipliers, editable in the dashboard
+    "Risk management" settings; the Risk card shows risk distance, volatility
+    regime and realised R:R.
+  - **Backtesting & optimization** (`app/risk/backtest.py` +
+    `scripts/backtest_optimize.py`): replays signals through the same adaptive
+    planner/sizer offline and grid-searches risk params, reporting profit
+    factor, max drawdown, win rate, expectancy and risk-adjusted return
+    (`PerformanceAnalyzer` now also emits Sharpe-like ratio, P/L σ and
+    return-on-max-drawdown), overall and per volatility regime.
+
 - **Per-style trading bots**: each trading style (scalping / intraday / swing)
   is now its own bot that can be enabled/disabled independently. Added
   `GET /api/bots` and a "Trading Bots" dashboard card showing each bot's live

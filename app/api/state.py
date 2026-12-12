@@ -35,7 +35,7 @@ class EngineState:
     planning: dict[str, Any] = field(default_factory=dict)
     bots: dict[str, dict[str, Any]] = field(
         default_factory=lambda: {
-            "scalping": {
+            "buy": {
                 "enabled": True,
                 "max_orders": 2,
                 "trade_management_enabled": True,
@@ -44,8 +44,11 @@ class EngineState:
                 "trailing_distance": 1.5,
                 "limit_orders_enabled": False,
                 "limit_order_offset": 1.0,
+                "confidence_mechanism": "balanced",
+                "forecast_mechanism": "balanced",
+                "auto_optimize_mechanisms": True,
             },
-            "intraday": {
+            "sell": {
                 "enabled": True,
                 "max_orders": 2,
                 "trade_management_enabled": True,
@@ -54,20 +57,26 @@ class EngineState:
                 "trailing_distance": 1.5,
                 "limit_orders_enabled": False,
                 "limit_order_offset": 1.0,
-            },
-            "swing": {
-                "enabled": True,
-                "max_orders": 2,
-                "trade_management_enabled": True,
-                "breakeven_points": 1.5,
-                "trailing_start_points": 2.5,
-                "trailing_distance": 1.5,
-                "limit_orders_enabled": False,
-                "limit_order_offset": 1.0,
+                "confidence_mechanism": "balanced",
+                "forecast_mechanism": "balanced",
+                "auto_optimize_mechanisms": True,
             },
         }
     )
     bot_planning: dict[str, dict[str, Any]] = field(default_factory=dict)
+    strategy_stats: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
+    mechanism_perf: dict[str, dict[str, dict[str, dict[str, Any]]]] = field(default_factory=dict)
+    risk_params: dict[str, Any] = field(
+        default_factory=lambda: {
+            "risk_per_trade_pct": 0.25,
+            "reward_risk_ratio": 1.5,
+            "max_aggregate_risk_pct": 0.75,
+            "slippage_points": 1.0,
+            "commission_per_lot": 7.0,
+            "low_vol_mult": 0.75,
+            "high_vol_mult": 1.35,
+        }
+    )
     positions: list[dict[str, Any]] = field(default_factory=list)
     trade_history: list[dict[str, Any]] = field(default_factory=list)
     discrepancies: dict[str, list[str]] = field(default_factory=dict)
@@ -147,6 +156,7 @@ class EngineState:
         return {
             "symbol": self.symbol,
             "bots": {k: dict(v) for k, v in self.bots.items()},
+            "risk_params": dict(self.risk_params),
             "account_login": self.account_login,
             "account_server": self.account_server,
             "account_path": self.account_path,
@@ -162,6 +172,9 @@ class EngineState:
                     "symbol": self.symbol,
                     "enabled": bool(cfg.get("enabled", False)),
                     "max_orders": int(cfg.get("max_orders", 2)),
+                    "confidence_mechanism": cfg.get("confidence_mechanism", "balanced"),
+                    "forecast_mechanism": cfg.get("forecast_mechanism", "balanced"),
+                    "auto_optimize_mechanisms": bool(cfg.get("auto_optimize_mechanisms", True)),
                     "planning": dict(self.bot_planning.get(style, {})),
                 }
             )
@@ -180,9 +193,12 @@ class EngineState:
             self.symbol = str(data.get("symbol")).strip()
         if isinstance(data.get("bots"), dict):
             for key, value in data["bots"].items():
-                if isinstance(value, dict):
-                    entry = self.bots.setdefault(str(key), {})
-                    entry.update(value)
+                if isinstance(value, dict) and str(key) in self.bots:
+                    self.bots[str(key)].update(value)
+        if isinstance(data.get("risk_params"), dict):
+            for key, value in data["risk_params"].items():
+                if key in self.risk_params and isinstance(value, (int, float)):
+                    self.risk_params[key] = float(value)
         if data.get("account_login") is not None:
             try:
                 self.account_login = int(data["account_login"])
@@ -200,6 +216,7 @@ class EngineState:
         payload = {
             "symbol": self.symbol,
             "bots": {k: dict(v) for k, v in self.bots.items()},
+            "risk_params": dict(self.risk_params),
             "account_login": self.account_login,
             "account_password": self.account_password,
             "account_server": self.account_server,
@@ -218,6 +235,7 @@ class EngineState:
         self,
         symbol: str | None = None,
         bots: dict[str, dict[str, Any]] | None = None,
+        risk_params: dict[str, Any] | None = None,
         account_login: int | None = None,
         account_password: str | None = None,
         account_server: str | None = None,
@@ -230,15 +248,9 @@ class EngineState:
                 self.symbol = cleaned
         if bots is not None:
             for key, value in bots.items():
-                entry = self.bots.setdefault(str(key), {
-                    "enabled": True, "max_orders": 2,
-                    "trade_management_enabled": True,
-                    "breakeven_points": 1.5,
-                    "trailing_start_points": 2.5,
-                    "trailing_distance": 1.5,
-                    "limit_orders_enabled": False,
-                    "limit_order_offset": 1.0,
-                })
+                if str(key) not in self.bots or not isinstance(value, dict):
+                    continue
+                entry = self.bots[str(key)]
                 if "enabled" in value:
                     entry["enabled"] = bool(value["enabled"])
                 mo = value.get("max_orders")
@@ -252,6 +264,16 @@ class EngineState:
                     v = value.get(f)
                     if isinstance(v, (int, float)):
                         entry[f] = max(0.0, float(v))
+                for f in ("confidence_mechanism", "forecast_mechanism"):
+                    v = value.get(f)
+                    if isinstance(v, str) and v.strip():
+                        entry[f] = v.strip()
+                if "auto_optimize_mechanisms" in value:
+                    entry["auto_optimize_mechanisms"] = bool(value["auto_optimize_mechanisms"])
+        if risk_params is not None:
+            for key, value in risk_params.items():
+                if key in self.risk_params and isinstance(value, (int, float)):
+                    self.risk_params[key] = float(value)
         if account_login is not None:
             try:
                 self.account_login = int(account_login)

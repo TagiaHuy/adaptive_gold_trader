@@ -186,10 +186,12 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
   <section class="card" data-card="market"><div class="card-head"><h2>Market</h2></div><div class="card-body" id="market">&ndash;</div></section>
   <section class="card" data-card="strategy"><div class="card-head"><h2>Strategy</h2></div><div class="card-body" id="strategy">&ndash;</div></section>
   <section class="card wide" data-card="bots"><div class="card-head"><h2>Trading Bots</h2></div><div class="card-body"><table><thead><tr><th>Bot</th><th>Symbol</th><th>Status</th><th>Decision</th><th>Intent</th></tr></thead><tbody id="botsBody"></tbody></table></div></section>
+  <section class="card wide" data-card="weights"><div class="card-head"><h2>Strategy Optimization</h2></div><div class="card-body"><table><thead><tr><th>Bot</th><th>Strategy</th><th>Trades</th><th>Win %</th><th>Profit Factor</th><th>Expectancy</th><th>Weight</th></tr></thead><tbody id="weightsBody"></tbody></table></div></section>
+  <section class="card wide" data-card="mechanisms"><div class="card-head"><h2>Per-Bot Mechanisms</h2></div><div class="card-body"><table><thead><tr><th>Bot</th><th>Type</th><th>Mechanism</th><th>Trades</th><th>Win %</th><th>Expectancy</th><th>Active</th></tr></thead><tbody id="mechBody"></tbody></table></div></section>
   <section class="card" data-card="risk"><div class="card-head"><h2>Risk</h2></div><div class="card-body" id="risk">&ndash;</div></section>
   <section class="card" data-card="monitoring"><div class="card-head"><h2>Health</h2></div><div class="card-body" id="monitoring">&ndash;</div></section>
   <section class="card" data-card="recon"><div class="card-head"><h2>Reconciliation</h2></div><div class="card-body" id="recon">&ndash;</div></section>
-  <section class="card wide" data-card="positions"><div class="card-head"><h2>Open Positions</h2></div><div class="card-body"><table><thead><tr><th>Ticket</th><th>Side</th><th>Symbol</th><th>Vol</th><th>Entry</th><th>SL</th><th>TP</th><th>P/L</th><th>Confidence</th></tr></thead><tbody id="positionsBody"></tbody></table></div></section>
+  <section class="card wide" data-card="positions"><div class="card-head"><h2>Open Positions</h2></div><div class="card-body"><table><thead><tr><th>Ticket</th><th>Side</th><th>Symbol</th><th>Vol</th><th>Entry</th><th>SL</th><th>TP</th><th>P/L</th><th>Confidence</th><th>Forecast</th></tr></thead><tbody id="positionsBody"></tbody></table></div></section>
   <section class="card wide" data-card="history"><div class="card-head"><h2>Trade History</h2></div><div class="card-body"><table><thead><tr><th>Ticket</th><th>Symbol</th><th>Side</th><th>Vol</th><th>Entry</th><th>Exit</th><th>P/L</th><th>Style</th><th>Conf</th><th>Reason</th><th>Closed</th></tr></thead><tbody id="historyBody"></tbody></table></div></section>
   <section class="card" data-card="equity"><div class="card-head"><h2>Equity &amp; Drawdown</h2></div><div class="card-body charts"><div id="equityChart"></div><div id="ddChart"></div></div></section>
   <section class="card" data-card="tf"><div class="card-head"><h2>Timeframes</h2></div><div class="card-body" id="tf">&ndash;</div></section>
@@ -224,37 +226,42 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
       <label class="row"><span>Refresh interval</span><select id="intervalSelect"><option value="2">2 seconds</option><option value="5">5 seconds</option><option value="10">10 seconds</option><option value="30">30 seconds</option></select></label>
       <div class="settings-sep">Trading bots</div>
       <div class="bot-block">
-        <div class="bot-title">Scalping <small>M1/M5</small></div>
-        <label class="row"><span>Enabled</span><input id="botScalpingEnabled" type="checkbox"/></label>
-        <label class="row"><span>Max orders</span><input id="botScalpingMax" type="number" min="0" max="100"/></label>
-        <label class="row"><span>Profit protection</span><input id="botScalpingMgmt" type="checkbox"/></label>
-        <label class="row"><span>&nbsp;&nbsp;Breakeven ($)</span><input id="botScalpingBreakeven" type="number" min="0" step="0.1"/></label>
-        <label class="row"><span>&nbsp;&nbsp;Trailing start ($)</span><input id="botScalpingTrailStart" type="number" min="0" step="0.1"/></label>
-        <label class="row"><span>&nbsp;&nbsp;Trailing distance ($)</span><input id="botScalpingTrailDist" type="number" min="0" step="0.1"/></label>
-        <label class="row"><span>Limit orders</span><input id="botScalpingLimitOrders" type="checkbox"/></label>
-        <label class="row"><span>&nbsp;&nbsp;Limit offset ($)</span><input id="botScalpingLimitOffset" type="number" min="0" step="0.1"/></label>
+        <div class="bot-title">Buy bot <small>long only</small></div>
+        <label class="row"><span>Enabled</span><input id="botBuyEnabled" type="checkbox"/></label>
+        <label class="row"><span>Max orders</span><input id="botBuyMax" type="number" min="0" max="100"/></label>
+        <label class="row"><span>Profit protection</span><input id="botBuyMgmt" type="checkbox"/></label>
+        <label class="row"><span>&nbsp;&nbsp;Breakeven ($)</span><input id="botBuyBreakeven" type="number" min="0" step="0.1"/></label>
+        <label class="row"><span>&nbsp;&nbsp;Trailing start ($)</span><input id="botBuyTrailStart" type="number" min="0" step="0.1"/></label>
+        <label class="row"><span>&nbsp;&nbsp;Trailing distance ($)</span><input id="botBuyTrailDist" type="number" min="0" step="0.1"/></label>
+        <label class="row"><span>Limit orders</span><input id="botBuyLimitOrders" type="checkbox"/></label>
+        <label class="row"><span>&nbsp;&nbsp;Limit offset ($)</span><input id="botBuyLimitOffset" type="number" min="0" step="0.1"/></label>
+        <label class="row"><span>Confidence mechanism</span><select id="botBuyConfMech"><option>balanced</option><option>trend</option><option>momentum</option><option>forecast</option></select></label>
+        <label class="row"><span>Forecast mechanism</span><select id="botBuyForeMech"><option>balanced</option><option>trend</option><option>reversion</option><option>attack</option></select></label>
+        <label class="row"><span>Auto-optimize</span><input id="botBuyAutoOpt" type="checkbox"/></label>
       </div>
       <div class="bot-block">
-        <div class="bot-title">Intraday <small>M15/H1</small></div>
-        <label class="row"><span>Enabled</span><input id="botIntradayEnabled" type="checkbox"/></label>
-        <label class="row"><span>Max orders</span><input id="botIntradayMax" type="number" min="0" max="100"/></label>
-        <label class="row"><span>Profit protection</span><input id="botIntradayMgmt" type="checkbox"/></label>
-        <label class="row"><span>&nbsp;&nbsp;Breakeven ($)</span><input id="botIntradayBreakeven" type="number" min="0" step="0.1"/></label>
-        <label class="row"><span>&nbsp;&nbsp;Trailing start ($)</span><input id="botIntradayTrailStart" type="number" min="0" step="0.1"/></label>
-        <label class="row"><span>&nbsp;&nbsp;Trailing distance ($)</span><input id="botIntradayTrailDist" type="number" min="0" step="0.1"/></label>
-        <label class="row"><span>Limit orders</span><input id="botIntradayLimitOrders" type="checkbox"/></label>
-        <label class="row"><span>&nbsp;&nbsp;Limit offset ($)</span><input id="botIntradayLimitOffset" type="number" min="0" step="0.1"/></label>
+        <div class="bot-title">Sell bot <small>short only</small></div>
+        <label class="row"><span>Enabled</span><input id="botSellEnabled" type="checkbox"/></label>
+        <label class="row"><span>Max orders</span><input id="botSellMax" type="number" min="0" max="100"/></label>
+        <label class="row"><span>Profit protection</span><input id="botSellMgmt" type="checkbox"/></label>
+        <label class="row"><span>&nbsp;&nbsp;Breakeven ($)</span><input id="botSellBreakeven" type="number" min="0" step="0.1"/></label>
+        <label class="row"><span>&nbsp;&nbsp;Trailing start ($)</span><input id="botSellTrailStart" type="number" min="0" step="0.1"/></label>
+        <label class="row"><span>&nbsp;&nbsp;Trailing distance ($)</span><input id="botSellTrailDist" type="number" min="0" step="0.1"/></label>
+        <label class="row"><span>Limit orders</span><input id="botSellLimitOrders" type="checkbox"/></label>
+        <label class="row"><span>&nbsp;&nbsp;Limit offset ($)</span><input id="botSellLimitOffset" type="number" min="0" step="0.1"/></label>
+        <label class="row"><span>Confidence mechanism</span><select id="botSellConfMech"><option>balanced</option><option>trend</option><option>momentum</option><option>forecast</option></select></label>
+        <label class="row"><span>Forecast mechanism</span><select id="botSellForeMech"><option>balanced</option><option>trend</option><option>reversion</option><option>attack</option></select></label>
+        <label class="row"><span>Auto-optimize</span><input id="botSellAutoOpt" type="checkbox"/></label>
       </div>
+      <div class="settings-sep">Risk management</div>
       <div class="bot-block">
-        <div class="bot-title">Swing <small>H4/D1</small></div>
-        <label class="row"><span>Enabled</span><input id="botSwingEnabled" type="checkbox"/></label>
-        <label class="row"><span>Max orders</span><input id="botSwingMax" type="number" min="0" max="100"/></label>
-        <label class="row"><span>Profit protection</span><input id="botSwingMgmt" type="checkbox"/></label>
-        <label class="row"><span>&nbsp;&nbsp;Breakeven ($)</span><input id="botSwingBreakeven" type="number" min="0" step="0.1"/></label>
-        <label class="row"><span>&nbsp;&nbsp;Trailing start ($)</span><input id="botSwingTrailStart" type="number" min="0" step="0.1"/></label>
-        <label class="row"><span>&nbsp;&nbsp;Trailing distance ($)</span><input id="botSwingTrailDist" type="number" min="0" step="0.1"/></label>
-        <label class="row"><span>Limit orders</span><input id="botSwingLimitOrders" type="checkbox"/></label>
-        <label class="row"><span>&nbsp;&nbsp;Limit offset ($)</span><input id="botSwingLimitOffset" type="number" min="0" step="0.1"/></label>
+        <label class="row"><span>Risk per trade (%)</span><input id="riskPerTrade" type="number" min="0.01" step="0.05"/></label>
+        <label class="row"><span>Reward:Risk ratio</span><input id="riskRR" type="number" min="0.5" step="0.1"/></label>
+        <label class="row"><span>Max aggregate risk (%)</span><input id="riskMaxAgg" type="number" min="0.1" step="0.05"/></label>
+        <label class="row"><span>Slippage (points)</span><input id="riskSlippage" type="number" min="0" step="0.1"/></label>
+        <label class="row"><span>Commission per lot</span><input id="riskCommission" type="number" min="0" step="0.1"/></label>
+        <label class="row"><span>Low-vol multiplier</span><input id="riskLowMult" type="number" min="0.1" step="0.05" max="1"/></label>
+        <label class="row"><span>High-vol multiplier</span><input id="riskHighMult" type="number" min="1" step="0.05"/></label>
       </div>
       <button class="btn" id="saveTradingBtn">Save trading settings</button>
       <div class="row" style="align-items:flex-start;flex-direction:column"><span class="muted">Customize cards by clicking the chips above</span></div>
@@ -335,6 +342,38 @@ function renderStrategy(st){
   const sel=(st.selected_strategies||[]).map(s=>pill(s,'violet')).join(' ')||'<span class="muted">none</span>';
   byId('strategy').innerHTML=kv([['Regime',pill(st.regime,'amber')],['Confidence',(st.regime_confidence??0).toFixed(2)]])+`<div style="margin-top:8px;font-size:11px;color:var(--muted)">ACTIVE STRATEGIES</div><div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px">${sel}</div>`;
 }
+function renderMechanisms(m){
+  const perf=(m&&m.perf)||{}; const bots=(m&&m.bots)||{};
+  const rows=[];
+  Object.keys(perf).sort().forEach(bot=>{
+    ['confidence','forecast'].forEach(kind=>{
+      const arms=(perf[bot]||{})[kind]||{};
+      const active=((bots[bot]||{})[kind+'_mechanism']);
+      Object.keys(arms).sort().forEach(name=>{
+        const d=arms[name]||{};
+        const wr=d.win_rate!=null?Math.round(d.win_rate*100)+'%':'–';
+        const ex=d.expectancy!=null?d.expectancy:'–';
+        const isActive=name===active;
+        rows.push('<tr'+(isActive?' style="font-weight:600"':'')+'><td>'+esc(bot)+'</td><td>'+esc(kind)+'</td><td>'+esc(name)+(isActive?' ★':'')+'</td><td>'+(d.trades||0)+'</td><td>'+wr+'</td><td>'+ex+'</td><td>'+(isActive?'active':'')+'</td></tr>');
+      });
+    });
+  });
+  byId('mechBody').innerHTML=rows.length?rows.join(''):'<tr><td colspan="7" class="muted">No mechanism-tagged trades yet — bots are exploring mechanisms</td></tr>';
+}
+function renderWeights(ws){
+  const rows=[];
+  Object.keys(ws||{}).forEach(bot=>{
+    Object.keys(ws[bot]||{}).forEach(strat=>{
+      const d=ws[bot][strat]||{};
+      const wr=d.win_rate!=null?Math.round(d.win_rate*100)+'%':'–';
+      const pf=d.profit_factor!=null?d.profit_factor:'–';
+      const ex=d.expectancy!=null?d.expectancy:'–';
+      const w=d.weight!=null?Math.round(d.weight*100)+'%':'–';
+      rows.push('<tr><td>'+esc(bot)+'</td><td>'+esc(strat)+'</td><td>'+(d.trades||0)+'</td><td>'+wr+'</td><td>'+pf+'</td><td>'+ex+'</td><td>'+w+'</td></tr>');
+    });
+  });
+  byId('weightsBody').innerHTML = rows.length ? rows.join('') : '<tr><td colspan="7" class="muted">No closed trades yet — all weights neutral (50%)</td></tr>';
+}
 function renderBots(bots){
   if(!bots||!bots.length){byId('botsBody').innerHTML='<tr><td colspan="5" class="muted">No bots loaded</td></tr>';return;}
   byId('botsBody').innerHTML=bots.map(b=>{
@@ -352,6 +391,9 @@ function renderRisk(rk){
     ['Approved',rk.approved?pill('YES','green'):pill('NO','red')],
     ['Volume',n4(rk.approved_volume)],
     ['Risk %',(rk.risk_percent??0)+'%'],
+    ['Risk dist',rk.risk_distance!=null?n2(rk.risk_distance):'–'],
+    ['Regime',rk.volatility_regime||'–'],
+    ['Reward:Risk',rk.reward_risk!=null?rk.reward_risk:'–'],
   ])+((rk.rejection_reason)?`<div style="margin-top:8px;color:var(--red);font-size:12px">${esc(rk.rejection_reason)}</div>`:'');
 }
 function renderMonitoring(mo){
@@ -364,7 +406,7 @@ function renderRecon(rc){
   byId('recon').innerHTML=kv([['Resolved',rc.resolved?pill('YES','green'):pill('NO','red')]]);
 }
 function renderPositions(po){
-  if(!po.length){byId('positionsBody').innerHTML='<tr><td colspan="9" class="muted">No open positions</td></tr>';return;}
+  if(!po.length){byId('positionsBody').innerHTML='<tr><td colspan="10" class="muted">No open positions</td></tr>';return;}
   byId('positionsBody').innerHTML=po.map(p=>{
     const c=p.confidence!=null?Number(p.confidence):null;
     const d=p.confidence_decision||'';
@@ -383,7 +425,15 @@ function renderPositions(po){
     }
     const slCell=p.sl!=null?n2(p.sl):'<span class="muted">–</span>';
     const tpCell=p.tp!=null?n2(p.tp):'<span class="muted">–</span>';
-    return '<tr><td>'+esc(p.ticket)+'</td><td>'+(p.type===0?'<span class="pos">BUY</span>':p.type===1?'<span class="neg">SELL</span>':esc(p.type))+'</td><td>'+esc(p.symbol)+'</td><td>'+n4(p.volume)+'</td><td>'+n2(p.price_open)+'</td><td class="muted">'+slCell+'</td><td class="muted">'+tpCell+'</td><td class="'+sign(p.profit)+'">'+n2(p.profit)+'</td><td>'+confCell+'</td></tr>';
+    const fd=p.forecast_direction;
+    const fp=p.forecast_probability!=null?Math.round(Number(p.forecast_probability)*100):null;
+    let fcCell='<span class="muted">–</span>';
+    if(fd){
+      const arrow=fd==='up'?'&#9650; up':fd==='down'?'&#9660; down':'&#9632; flat';
+      const fc=fd==='up'?'pos':fd==='down'?'neg':'muted';
+      fcCell='<span class="'+fc+'">'+arrow+'</span>'+(fp!=null?' <span class="muted" style="font-size:10px">'+fp+'%</span>':'');
+    }
+    return '<tr><td>'+esc(p.ticket)+'</td><td>'+(p.type===0?'<span class="pos">BUY</span>':p.type===1?'<span class="neg">SELL</span>':esc(p.type))+'</td><td>'+esc(p.symbol)+'</td><td>'+n4(p.volume)+'</td><td>'+n2(p.price_open)+'</td><td class="muted">'+slCell+'</td><td class="muted">'+tpCell+'</td><td class="'+sign(p.profit)+'">'+n2(p.profit)+'</td><td>'+confCell+'</td><td>'+fcCell+'</td></tr>';
   }).join('');
 }
 function renderHistory(hi){
@@ -481,7 +531,7 @@ function loadTradingSettings(){
     byId('accountPath').value=s.account_path||'';
     byId('accountCurrent').textContent='current: '+((s.account_login)||'?')+' @ '+((s.account_server)||'?');
     const bots=s.bots||{};
-    ['Scalping','Intraday','Swing'].forEach(k=>{
+    ['Buy','Sell'].forEach(k=>{
       const b=bots[k.toLowerCase()]||{};
       byId('bot'+k+'Enabled').checked=!!(b.enabled!==false);
       byId('bot'+k+'Max').value=(b.max_orders!=null?b.max_orders:2);
@@ -491,13 +541,24 @@ function loadTradingSettings(){
       byId('bot'+k+'TrailDist').value=(b.trailing_distance!=null?b.trailing_distance:1.5);
       byId('bot'+k+'LimitOrders').checked=!!b.limit_orders_enabled;
       byId('bot'+k+'LimitOffset').value=(b.limit_order_offset!=null?b.limit_order_offset:1.0);
+      byId('bot'+k+'ConfMech').value=b.confidence_mechanism||'balanced';
+      byId('bot'+k+'ForeMech').value=b.forecast_mechanism||'balanced';
+      byId('bot'+k+'AutoOpt').checked=b.auto_optimize_mechanisms!==false;
     });
+    const rp=s.risk_params||{};
+    byId('riskPerTrade').value=(rp.risk_per_trade_pct!=null?rp.risk_per_trade_pct:0.25);
+    byId('riskRR').value=(rp.reward_risk_ratio!=null?rp.reward_risk_ratio:1.5);
+    byId('riskMaxAgg').value=(rp.max_aggregate_risk_pct!=null?rp.max_aggregate_risk_pct:0.75);
+    byId('riskSlippage').value=(rp.slippage_points!=null?rp.slippage_points:1.0);
+    byId('riskCommission').value=(rp.commission_per_lot!=null?rp.commission_per_lot:7.0);
+    byId('riskLowMult').value=(rp.low_vol_mult!=null?rp.low_vol_mult:0.75);
+    byId('riskHighMult').value=(rp.high_vol_mult!=null?rp.high_vol_mult:1.35);
   }).catch(()=>{});
 }
 async function saveTradingSettings(){
   const body={
     symbol:byId('symbolInput').value,
-    bots:Object.fromEntries(['Scalping','Intraday','Swing'].map(k=>[k.toLowerCase(),{
+    bots:Object.fromEntries(['Buy','Sell'].map(k=>[k.toLowerCase(),{
       enabled:byId('bot'+k+'Enabled').checked,
       max_orders:Number(byId('bot'+k+'Max').value)||0,
       trade_management_enabled:byId('bot'+k+'Mgmt').checked,
@@ -506,11 +567,23 @@ async function saveTradingSettings(){
       trailing_distance:Number(byId('bot'+k+'TrailDist').value)||0,
       limit_orders_enabled:byId('bot'+k+'LimitOrders').checked,
       limit_order_offset:Number(byId('bot'+k+'LimitOffset').value)||0,
+      confidence_mechanism:byId('bot'+k+'ConfMech').value,
+      forecast_mechanism:byId('bot'+k+'ForeMech').value,
+      auto_optimize_mechanisms:byId('bot'+k+'AutoOpt').checked,
     }])),
     account_login:byId('accountLogin').value?Number(byId('accountLogin').value):undefined,
     account_password:byId('accountPassword').value||undefined,
     account_server:byId('accountServer').value||undefined,
     account_path:byId('accountPath').value||undefined,
+    risk_params:{
+      risk_per_trade_pct:Number(byId('riskPerTrade').value)||0.25,
+      reward_risk_ratio:Number(byId('riskRR').value)||1.5,
+      max_aggregate_risk_pct:Number(byId('riskMaxAgg').value)||0.75,
+      slippage_points:Number(byId('riskSlippage').value)||0,
+      commission_per_lot:Number(byId('riskCommission').value)||0,
+      low_vol_mult:Number(byId('riskLowMult').value)||0.75,
+      high_vol_mult:Number(byId('riskHighMult').value)||1.35,
+    },
   };
   const r=await fetch('/api/settings',{method:'POST',headers:{'X-API-Key':key.value,'Content-Type':'application/json'},body:JSON.stringify(body)});
   if(!r.ok){setConn('err','save failed: HTTP '+r.status+' (needs control-key)');return;}
@@ -524,13 +597,13 @@ async function refresh(){
   try{
     const [s,a,m,st,rk,mo,rc,po,hi,bs]=await Promise.all(
       ['/api/status','/api/account','/api/market','/api/strategy','/api/risk','/api/monitoring','/api/reconciliation','/api/positions','/api/trade-history','/api/bots'].map(get));
-    const [pl,eq,tf,ex,lg]=await Promise.all(
-      ['/api/planning','/api/equity','/api/timeframe-context','/api/execution-history','/api/logs'].map(get));
+    const [pl,eq,tf,ex,lg,wts,mch]=await Promise.all(
+      ['/api/planning','/api/equity','/api/timeframe-context','/api/execution-history','/api/logs','/api/strategy-weights','/api/mechanisms'].map(get));
     renderStatus(s);renderAccount(a);renderMarket(m);renderStrategy(st);renderRisk(rk);
     renderMonitoring(mo);renderRecon(rc);renderPositions(po);renderHistory(hi);renderPlanning(pl);renderBots(bs);
     byId('equityChart').innerHTML=chart(eq.series.map(p=>p.equity),'#2fd68f');
     byId('ddChart').innerHTML=chart(eq.drawdown.map(p=>p.drawdown),'#ff6b6b');
-    renderTimeframes(tf);renderExec(ex);renderLogs(lg);
+    renderTimeframes(tf);renderExec(ex);renderLogs(lg);renderWeights(wts);renderMechanisms(mch);
     setConn('ok','live · '+new Date().toLocaleTimeString());
     byId('updated').textContent='updated '+new Date().toLocaleTimeString();
   }catch(e){setConn('err','error '+e.message);}

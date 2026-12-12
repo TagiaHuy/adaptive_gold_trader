@@ -110,6 +110,12 @@ class RiskManager:
         free_margin: float | None = None,
         leverage: float = 100.0,
         contract_currency_rate: float = 1.0,
+        risk_per_trade_pct: float | None = None,
+        slippage_price: float = 0.0,
+        spread_price: float = 0.0,
+        commission_per_lot: float = 0.0,
+        min_reward_risk: float | None = None,
+        max_risk_percent: float | None = None,
         strategy_name: str | None = None,
     ) -> RiskDecision:
         """Run all checks and return a RiskDecision."""
@@ -120,7 +126,20 @@ class RiskManager:
 
         stop_distance = abs(entry - stop_loss) if stop_loss is not None else 0.0
         sizing = self.sizer.calculate(
-            equity, stop_distance, spec, contract_currency_rate
+            equity, stop_distance, spec, contract_currency_rate,
+            risk_per_trade_pct=risk_per_trade_pct,
+            slippage_price=slippage_price,
+            spread_price=spread_price,
+            commission_per_lot=commission_per_lot,
+            max_risk_percent=(
+                max_risk_percent
+                if max_risk_percent is not None
+                else (
+                    max(self.sizer.max_risk_percent, risk_per_trade_pct)
+                    if risk_per_trade_pct is not None
+                    else None
+                )
+            ),
         )
         requested_volume = sizing.volume if sizing.volume > 0 else spec.volume_min
 
@@ -141,7 +160,9 @@ class RiskManager:
         else:
             failed.extend(filt.reasons)
 
-        stop_reasons = self.stops.validate(direction, entry, stop_loss, take_profit)
+        stop_reasons = self.stops.validate(
+            direction, entry, stop_loss, take_profit, min_reward_risk=min_reward_risk
+        )
         if stop_reasons:
             failed.extend(stop_reasons)
         else:

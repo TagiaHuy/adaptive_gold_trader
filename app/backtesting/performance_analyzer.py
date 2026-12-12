@@ -61,6 +61,12 @@ class PerformanceAnalyzer:
                 holding.append((ct - ot).total_seconds())
         avg_holding = sum(holding) / len(holding) if holding else 0.0
 
+        mean = net_profit / num
+        variance = sum((p - mean) ** 2 for p in pnls) / max(1, num - 1)
+        std = variance ** 0.5
+        sharpe = mean / std if std > 0 else 0.0
+        return_on_dd = net_profit / max_dd if max_dd > 0 else 0.0
+
         return {
             "num_trades": num,
             "net_profit": round(net_profit, 4),
@@ -70,6 +76,9 @@ class PerformanceAnalyzer:
             "max_drawdown": round(max_dd, 4),
             "max_drawdown_pct": round(max_dd_pct, 4),
             "avg_holding_seconds": round(avg_holding, 2),
+            "profit_std": round(std, 4),
+            "sharpe_ratio": round(sharpe, 4),
+            "return_on_max_drawdown": round(return_on_dd, 4),
         }
 
     @staticmethod

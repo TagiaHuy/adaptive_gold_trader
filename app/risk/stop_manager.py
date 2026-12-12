@@ -35,6 +35,7 @@ class StopManager:
         point: float | None = None,
         stop_level_points: float | None = None,
         freeze_level_points: float | None = None,
+        min_reward_risk: float | None = None,
     ) -> list[str]:
         """Return rejection reasons for the stop/target placement."""
         reasons: list[str] = []
@@ -66,11 +67,12 @@ class StopManager:
         if freeze_dist > 0 and 0 < risk < freeze_dist:
             reasons.append("within_freeze_level")
 
+        min_rr = self.min_reward_risk if min_reward_risk is None else min_reward_risk
         if take_profit is not None:
             reward = abs(take_profit - entry)
             if risk <= 0:
                 reasons.append("invalid_risk")
-            elif reward / risk < self.min_reward_risk:
+            elif reward / risk < min_rr:
                 reasons.append("reward_risk_too_low")
 
         return reasons

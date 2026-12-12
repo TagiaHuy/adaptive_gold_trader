@@ -72,8 +72,20 @@ class PositionSizer:
         spec: SymbolSpecification,
         contract_currency_rate: float = 1.0,
         risk_per_trade_pct: float | None = None,
+        slippage_price: float = 0.0,
+        spread_price: float = 0.0,
+        commission_per_lot: float = 0.0,
+        max_risk_percent: float | None = None,
     ) -> SizingResult:
-        """Calculate a broker-valid, risk-compliant trade volume."""
+        """Calculate a broker-valid, risk-compliant trade volume.
+
+        Volume is derived **only** from the stop distance (fixed fractional),
+        never from the target. The stop distance is widened by slippage and
+        spread (worst-case exit) and the per-lot commission is folded into the
+        loss estimate, so the realised loss at SL cannot exceed the risk budget.
+        A tighter SL never increase risk - the monetary risk stays fixed at
+        ``risk_per_trade_pct`` regardless of the stop distance.
+        """
         pct = self.risk_per_trade_pct if risk_per_trade_pct is None else risk_per_trade_pct
 
         if equity <= 0:
@@ -82,29 +94,33 @@ class PositionSizer:
             return SizingResult(0.0, 0.0, 0.0, 0.0, "invalid_stop_distance")
 
         allowed_risk = equity * pct / 100.0
+        effective_distance = stop_distance_price + max(0.0, slippage_price) + max(0.0, spread_price)
         loss_per_lot = self.loss_per_lot(
-            stop_distance_price, spec, contract_currency_rate
+            effective_distance, spec, contract_currency_rate
         )
-        if loss_per_lot <= 0:
+        # Total loss for one lot includes the round-trip commission.
+        loss_per_lot_total = loss_per_lot + max(0.0, commission_per_lot)
+        if loss_per_lot_total <= 0:
             return SizingResult(0.0, 0.0, 0.0, 0.0, "invalid_loss_per_lot")
 
-        requested_volume = allowed_risk / loss_per_lot
+        requested_volume = allowed_risk / loss_per_lot_total
         volume = self.normalize_volume_down(requested_volume, spec)
 
         if volume > spec.volume_max:
             volume = self.normalize_volume_down(spec.volume_max, spec)
         if volume < spec.volume_min:
             return SizingResult(
-                volume, 0.0, 0.0, loss_per_lot, "below_min_volume"
+                volume, 0.0, 0.0, loss_per_lot_total, "below_min_volume"
             )
 
-        risk_amount = volume * loss_per_lot
+        risk_amount = volume * loss_per_lot_total
         risk_percent = risk_amount / equity * 100.0
 
         # Recalculate after normalization and reject if still over budget.
-        if risk_percent > self.max_risk_percent + 1e-9:
+        cap = self.max_risk_percent if max_risk_percent is None else max_risk_percent
+        if risk_percent > cap + 1e-9:
             return SizingResult(
-                volume, risk_amount, risk_percent, loss_per_lot, "excessive_risk"
+                volume, risk_amount, risk_percent, loss_per_lot_total, "excessive_risk"
             )
 
-        return SizingResult(volume, risk_amount, risk_percent, loss_per_lot)
+        return SizingResult(volume, risk_amount, risk_percent, loss_per_lot_total)

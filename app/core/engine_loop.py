@@ -30,6 +30,7 @@ from app.execution.position_manager import PositionManager
 from app.execution.types import FillingMode, OrderRequest
 from app.market.gold_data_provider import GoldDataProvider
 from app.risk.risk_manager import RiskManager
+from app.risk.adaptive import AdaptiveStopPlanner, VolatilityRegime
 from app.strategies.strategy_registry import StrategyRegistry
 
 _LOG = logging.getLogger("adaptive_gold_trader")
@@ -42,16 +43,35 @@ _CONF_EXIT_LOW = 0.30    # below -> confidence stop-loss exit (close position)
 _CONF_TP_HIGH = 0.85     # above + in profit -> confidence take-profit
 _TIMEFRAMES = ["M1", "M5", "M15", "H1", "H4", "D1"]
 # Trading-style → timeframes and TradingStyle mapping for multi-style mode.
+# Each bot is a single trade direction. Both analyse a shared multi-timeframe
+# profile; the buy bot only opens longs and the sell bot only opens shorts.
 _STYLE_TIMEFRAMES = {
-    "scalping": ["M1", "M5"],
-    "intraday": ["M15", "H1"],
-    "swing": ["H4", "D1"],
+    "buy": ["M5", "M15", "H1"],
+    "sell": ["M5", "M15", "H1"],
 }
 _STYLE_MAP = {
-    "scalping": TradingStyle.SCALPING,
-    "intraday": TradingStyle.INTRADAY,
-    "swing": TradingStyle.SWING,
-    "adaptive": TradingStyle.ADAPTIVE,
+    "buy": TradingStyle.ADAPTIVE,
+    "sell": TradingStyle.ADAPTIVE,
+}
+_BOT_DIRECTION = {"buy": TradeDirection.BUY, "sell": TradeDirection.SELL}
+
+# Per-bot confidence mechanisms: weights over the four confidence components
+# (entry / trend / profit / prediction) plus the confidence-based exit
+# thresholds. Each bot can pick its own; the loop self-tunes the choice over
+# time from that bot's trade history.
+_CONFIDENCE_MECHANISMS: dict[str, dict[str, float]] = {
+    "balanced": {"entry": 0.35, "trend": 0.25, "profit": 0.20, "prediction": 0.20, "exit_low": 0.30, "tp_high": 0.85},
+    "trend":    {"entry": 0.20, "trend": 0.45, "profit": 0.15, "prediction": 0.20, "exit_low": 0.32, "tp_high": 0.88},
+    "momentum": {"entry": 0.30, "trend": 0.20, "profit": 0.30, "prediction": 0.20, "exit_low": 0.30, "tp_high": 0.82},
+    "forecast": {"entry": 0.25, "trend": 0.20, "profit": 0.15, "prediction": 0.40, "exit_low": 0.28, "tp_high": 0.85},
+}
+# Per-bot price-forecast mechanisms: weights over the EMA/RSI/MACD/momentum
+# inputs plus a directional threshold and an ATR move multiplier.
+_FORECAST_MECHANISMS: dict[str, dict[str, float]] = {
+    "balanced":  {"ema": 0.35, "rsi": 0.25, "macd": 0.20, "momentum": 0.20, "threshold": 0.15, "move_mult": 1.5},
+    "trend":     {"ema": 0.50, "rsi": 0.15, "macd": 0.20, "momentum": 0.15, "threshold": 0.15, "move_mult": 1.3},
+    "reversion": {"ema": 0.20, "rsi": 0.45, "macd": 0.15, "momentum": 0.20, "threshold": 0.12, "move_mult": 1.2},
+    "attack":    {"ema": 0.30, "rsi": 0.20, "macd": 0.25, "momentum": 0.25, "threshold": 0.18, "move_mult": 1.8},
 }
 
 
@@ -117,6 +137,10 @@ class TradingLoop:
         self._trade_confidence: dict[int, dict[str, Any]] = {}
         # Persistent trade journal (one JSON record per closed trade) for backtesting.
         self._trade_log_path = os.path.join("data", "trade_history.jsonl")
+        # Latest short-horizon price forecast per open position (ticket -> forecast).
+        self._trade_prediction: dict[int, dict[str, Any]] = {}
+        # Per-bot, per-strategy performance weights learned from trade history.
+        self._strategy_stats: dict[str, dict[str, dict[str, Any]]] = {}
 
         self._running = False
         self._thread: threading.Thread | None = None
@@ -226,6 +250,10 @@ class TradingLoop:
                 entry["confidence"] = float(cf.get("current_confidence", 0.5))
                 entry["entry_confidence"] = float(cf.get("entry_confidence", 0.5))
                 entry["confidence_decision"] = cf.get("decision", "holding")
+            pred = self._trade_prediction.get(int(p.get("ticket", 0)))
+            if pred is not None:
+                entry["forecast_direction"] = pred.get("direction", "flat")
+                entry["forecast_probability"] = float(pred.get("probability", 0.0))
             positions_out.append(entry)
         self._state.positions = positions_out
 
@@ -351,6 +379,11 @@ class TradingLoop:
         controlled by the per-bot flag in state.bots, and each bot reports its
         latest planning into state.bot_planning[style] for the dashboard.
         """
+        # Learn per-strategy weights from trade history before trading.
+        self._strategy_stats = self._compute_strategy_stats()
+        self._state.strategy_stats = self._strategy_stats
+        # Self-tune each bot's confidence / forecast mechanism over time.
+        self._optimize_mechanisms()
         enabled_styles = [
             style
             for style in _STYLE_TIMEFRAMES
@@ -409,13 +442,32 @@ class TradingLoop:
         """True while the broker last reported the market closed (with backoff)."""
         return time.time() < self._market_closed_until
 
-    def _position_style(self, pos: dict[str, Any]) -> str | None:
-        """Resolve which bot a position belongs to from its order comment tag."""
+    def _position_style(self, pos: dict[str, Any]) -> str:
+        """Resolve which direction bot a position belongs to.
+
+        Prefers the order-comment tag (e.g. "buy_trending_up"); falls back to
+        the position direction so externally-opened trades are still managed.
+        """
         comment = str(pos.get("comment", "")).lower()
         for style in _STYLE_TIMEFRAMES:
             if comment.startswith(style):
                 return style
-        return None
+        try:
+            ptype = int(pos.get("type", 0))
+        except (TypeError, ValueError):
+            ptype = 0
+        return "buy" if ptype == 0 else "sell"
+
+    @staticmethod
+    def _signal_direction(sig: dict[str, Any]) -> TradeDirection | None:
+        """Normalise a signal's direction to a TradeDirection (or None)."""
+        value = sig.get("direction")
+        if isinstance(value, TradeDirection):
+            return value
+        try:
+            return TradeDirection(str(value))
+        except Exception:
+            return None
 
     def _compute_atr(
         self,
@@ -529,6 +581,208 @@ class TradingLoop:
 
         return round(sl, digits), round(tp, digits)
 
+    def _predict_price_adjustment(
+        self,
+        candles: list[Candle],
+        atr: float,
+        mechanism: str | None = None,
+    ) -> dict[str, Any]:
+        """Forecast the likely next short-horizon price move.
+
+        Blends EMA slope, RSI, MACD histogram and recent price momentum into a
+        directional score in [-1, 1] with a probability and expected move size
+        (price units). Positive = expected up, negative = expected down. The
+        component weights, threshold and move multiplier come from the bot's
+        configured forecast *mechanism*, so each bot can weight the inputs
+        differently and the selection self-tunes over time.
+        """
+        mech_name = mechanism if mechanism in _FORECAST_MECHANISMS else "balanced"
+        mech = _FORECAST_MECHANISMS[mech_name]
+        flat = {
+            "direction": "flat", "score": 0.0, "probability": 0.0,
+            "predicted_move": 0.0, "mechanism": mech_name,
+        }
+        lookback = min(len(candles), 50)
+        if lookback < 20 or atr <= 0:
+            return flat
+        closes = np.array([c.close for c in candles[-lookback:]], dtype=float)
+        try:
+            ema_fast = float(IndicatorEngine.ema_array(closes, 5)[-1])
+            ema_slow = float(IndicatorEngine.ema_array(closes, 13)[-1])
+            rsi, _, _ = IndicatorEngine.rsi(closes, 14)
+            _, _, hist = IndicatorEngine.macd(closes, 12, 26, 9)
+            hist_last = float(hist[-1]) if np.isfinite(hist[-1]) else 0.0
+            recent = float(closes[-1] - closes[-4])
+        except Exception:
+            return flat
+
+        def _clamp(x: float) -> float:
+            return max(-1.0, min(1.0, x))
+
+        w_ema = mech["ema"]
+        w_rsi = mech["rsi"]
+        w_macd = mech["macd"]
+        w_mom = mech["momentum"]
+        wsum = (w_ema + w_rsi + w_macd + w_mom) or 1.0
+        score = (
+            w_ema * _clamp((ema_fast - ema_slow) / (atr * 0.5 + 1e-9))
+            + w_rsi * _clamp((rsi - 50.0) / 25.0)
+            + w_macd * _clamp(hist_last / (atr + 1e-9))
+            + w_mom * _clamp(recent / (atr + 1e-9))
+        ) / wsum
+        score = _clamp(score)
+        threshold = mech["threshold"]
+        if score > threshold:
+            direction = "up"
+        elif score < -threshold:
+            direction = "down"
+        else:
+            direction = "flat"
+        return {
+            "direction": direction,
+            "score": round(score, 4),
+            "probability": round(min(1.0, abs(score)), 4),
+            "predicted_move": round(score * atr * mech["move_mult"], 5),
+            "mechanism": mech_name,
+        }
+
+    def _compute_strategy_stats(self) -> dict[str, dict[str, dict[str, Any]]]:
+        """Derive per-bot, per-strategy performance from the trade journal.
+
+        Win-rate and profit-factor are blended into a bounded weight (0..1) and
+        shrunk toward neutral (0.5) for small samples, so the bot favours
+        strategies that have historically worked for it without over-fitting a
+        handful of trades.
+        """
+        stats: dict[str, dict[str, dict[str, Any]]] = {}
+        for record in self._state.trade_history:
+            bot = record.get("style")
+            if bot not in self._state.bots:
+                # Migrate legacy style tags to the direction bot that owns them.
+                direction = str(record.get("direction", "")).lower()
+                bot = direction if direction in ("buy", "sell") else None
+            strategy = record.get("strategy")
+            if not bot or not strategy:
+                continue
+            profit = float(record.get("profit", 0.0) or 0.0)
+            entry = stats.setdefault(bot, {}).setdefault(
+                strategy,
+                {"trades": 0, "wins": 0, "losses": 0,
+                 "gross_profit": 0.0, "gross_loss": 0.0, "net": 0.0},
+            )
+            entry["trades"] += 1
+            entry["net"] += profit
+            if profit > 0:
+                entry["wins"] += 1
+                entry["gross_profit"] += profit
+            else:
+                entry["losses"] += 1
+                entry["gross_loss"] += abs(profit)
+        min_trades = 3.0
+        for strats in stats.values():
+            for entry in strats.values():
+                n = entry["trades"]
+                win_rate = entry["wins"] / n if n else 0.5
+                if entry["gross_loss"] > 0:
+                    profit_factor = entry["gross_profit"] / entry["gross_loss"]
+                else:
+                    profit_factor = 2.0 if entry["gross_profit"] > 0 else 1.0
+                pf_norm = profit_factor / (profit_factor + 1.0)
+                raw = 0.6 * win_rate + 0.4 * pf_norm
+                weight = (n * raw + min_trades * 0.5) / (n + min_trades)
+                entry["win_rate"] = round(win_rate, 3)
+                entry["profit_factor"] = round(profit_factor, 2)
+                entry["expectancy"] = round(entry["net"] / n if n else 0.0, 4)
+                entry["weight"] = round(max(0.0, min(1.0, weight)), 3)
+        return stats
+
+    def _compute_mechanism_perf(self) -> dict[str, dict[str, dict[str, dict[str, Any]]]]:
+        """Per bot, per mechanism-kind, per mechanism realised performance.
+
+        Walks the trade journal and groups each closed trade by the confidence
+        and forecast mechanisms that were active while it was managed, giving
+        each bot its own win-rate / expectancy read-out per mechanism.
+        """
+        perf: dict[str, dict[str, dict[str, dict[str, Any]]]] = {}
+        for record in self._state.trade_history:
+            bot = record.get("style")
+            if bot not in self._state.bots:
+                direction = str(record.get("direction", "")).lower()
+                bot = direction if direction in ("buy", "sell") else None
+            if not bot:
+                continue
+            profit = float(record.get("profit", 0.0) or 0.0)
+            for kind, field, defs in (
+                ("confidence", "confidence_mechanism", _CONFIDENCE_MECHANISMS),
+                ("forecast", "forecast_mechanism", _FORECAST_MECHANISMS),
+            ):
+                name = record.get(field)
+                if name not in defs:
+                    continue
+                arm = perf.setdefault(bot, {}).setdefault(kind, {}).setdefault(
+                    name, {"trades": 0, "wins": 0, "net": 0.0}
+                )
+                arm["trades"] += 1
+                arm["net"] += profit
+                if profit > 0:
+                    arm["wins"] += 1
+        for kinds in perf.values():
+            for arms in kinds.values():
+                for arm in arms.values():
+                    n = arm["trades"]
+                    arm["win_rate"] = round(arm["wins"] / n, 3) if n else 0.0
+                    arm["expectancy"] = round(arm["net"] / n, 4) if n else 0.0
+        return perf
+
+    def _optimize_mechanisms(self) -> None:
+        """Self-tune each bot's confidence / forecast mechanism over time.
+
+        Explore-then-exploit bandit: while any mechanism has fewer than a
+        handful of realised trades it is tried next (so every option gathers
+        evidence); once all are sampled the bot switches to the mechanism with
+        the best expectancy for that bot, but only when the improvement clears a
+        hysteresis margin to avoid thrashing on noise.
+        """
+        perf = self._compute_mechanism_perf()
+        self._state.mechanism_perf = perf
+        min_trials = 4
+        changed = False
+        for bot, cfg in self._state.bots.items():
+            if not bool(cfg.get("auto_optimize_mechanisms", True)):
+                continue
+            for kind, key, defs in (
+                ("confidence", "confidence_mechanism", _CONFIDENCE_MECHANISMS),
+                ("forecast", "forecast_mechanism", _FORECAST_MECHANISMS),
+            ):
+                arms = perf.get(bot, {}).get(kind, {})
+                names = list(defs)
+                current = cfg.get(key)
+                if current not in defs:
+                    current = "balanced"
+                under = [n for n in names if arms.get(n, {}).get("trades", 0) < min_trials]
+                if under:
+                    # Explore: try the least-sampled mechanism next.
+                    pick = min(names, key=lambda n: arms.get(n, {}).get("trades", 0))
+                else:
+                    # Exploit: best expectancy, with a hysteresis margin.
+                    best = max(names, key=lambda n: arms.get(n, {}).get("expectancy", 0.0))
+                    if best != current:
+                        cur_exp = arms.get(current, {}).get("expectancy", 0.0)
+                        best_exp = arms.get(best, {}).get("expectancy", 0.0)
+                        margin = max(0.02, 0.15 * abs(cur_exp))
+                        pick = best if best_exp > cur_exp + margin else current
+                    else:
+                        pick = current
+                if cfg.get(key) != pick:
+                    cfg[key] = pick
+                    changed = True
+                    self._state.add_log(
+                        "info",
+                        "%s bot auto-selected %s mechanism: %s" % (bot, kind, pick),
+                    )
+        if changed:
+            self._state.save_settings()
+
     def _evaluate_one_style(
         self,
         style: str,
@@ -547,6 +801,7 @@ class TradingLoop:
             }
             return
         bot_cfg = self._state.bots.get(style, {})
+        only_direction = _BOT_DIRECTION.get(style)
         limit_orders = bool(bot_cfg.get("limit_orders_enabled", False))
         limit_offset = float(bot_cfg.get("limit_order_offset", 1.0))
         limit = int(bot_cfg.get("max_orders", 2))
@@ -634,6 +889,14 @@ class TradingLoop:
             except Exception as exc:
                 _LOG.warning("strategy %s signal error: %s", name, exc)
 
+        # Direction-only bot: keep only signals matching this bot's side.
+        if only_direction is not None:
+            signals = {
+                n: s
+                for n, s in signals.items()
+                if self._signal_direction(s) == only_direction
+            }
+
         self._state.planning["signals"] = {
             str(n): {
                 "direction": str(s.get("direction", "")),
@@ -645,13 +908,22 @@ class TradingLoop:
             for n, s in signals.items()
         }
         if not signals:
+            side = "BUY" if only_direction == TradeDirection.BUY else "SELL"
             self._state.planning["decision"] = "no_signal"
-            self._state.planning["intent"] = f"[{style}] no signal. Waiting for a setup."
+            self._state.planning["intent"] = (
+                f"[{style}] no {side} signal. Waiting for a setup."
+            )
             return
 
-        best_name, best_sig = max(
-            signals.items(), key=lambda kv: float(kv[1].get("confidence", 0.0))
-        )
+        bot_stats = self._strategy_stats.get(style, {})
+
+        def _weighted_score(item: tuple[str, dict[str, Any]]) -> float:
+            name, sig = item
+            weight = float(bot_stats.get(name, {}).get("weight", 0.5))
+            return float(sig.get("confidence", 0.0)) * (0.75 + 0.5 * weight)
+
+        best_name, best_sig = max(signals.items(), key=_weighted_score)
+        best_weight = float(bot_stats.get(best_name, {}).get("weight", 0.5))
         direction_raw = best_sig["direction"]
         direction = (
             direction_raw
@@ -672,13 +944,33 @@ class TradingLoop:
             direction, tick, atr_value, spec, limit_orders, limit_offset, style
         )
 
-        # Calculate the BEST stop-loss / take-profit from market structure
-        # (recent swing highs/lows with an ATR buffer), not fixed multiples.
-        stop_loss, take_profit = self._compute_best_stops(
-            direction, entry_price, candles, atr_value, digits
+        # Adaptive SL/TP: structural levels + ATR-percentile volatility regime.
+        # Placement uses swing highs/lows, support/resistance and a configurable
+        # reward:risk ratio; distance scales with the volatility regime. Position
+        # sizing later derives volume ONLY from the stop distance (never the TP).
+        rp = self._state.risk_params or {}
+        planner = AdaptiveStopPlanner(
+            low_multiplier=float(rp.get("low_vol_mult", 0.75)),
+            high_multiplier=float(rp.get("high_vol_mult", 1.35)),
+            default_reward_risk=float(rp.get("reward_risk_ratio", 1.5)),
         )
-        stop_loss = round(float(stop_loss), digits)
-        take_profit = round(float(take_profit), digits)
+        stop_plan = planner.plan(direction, entry_price, candles, atr_value, digits=digits)
+        if stop_plan is None:
+            stop_loss, take_profit = self._compute_best_stops(
+                direction, entry_price, candles, atr_value, digits
+            )
+            stop_loss = round(float(stop_loss), digits)
+            take_profit = round(float(take_profit), digits)
+            vol_regime = VolatilityRegime.NORMAL.value
+            vol_pct = 0.5
+            sl_basis = tp_basis = "structural"
+        else:
+            stop_loss = stop_plan.stop_loss
+            take_profit = stop_plan.take_profit
+            vol_regime = stop_plan.regime.value
+            vol_pct = stop_plan.volatility_percentile
+            sl_basis = stop_plan.sl_basis
+            tp_basis = stop_plan.tp_basis
 
         # Spread filter (critical for scalping): skip signals whose broker
         # spread is too large relative to the intended stop distance.
@@ -699,6 +991,12 @@ class TradingLoop:
             "stop_loss": stop_loss,
             "take_profit": take_profit,
             "confidence": confidence,
+            "weight": round(best_weight, 3),
+            "reward_risk": round(abs(take_profit - entry_price) / stop_distance, 3) if stop_distance > 0 else 0.0,
+            "volatility_regime": vol_regime,
+            "volatility_percentile": round(vol_pct, 3),
+            "sl_basis": sl_basis,
+            "tp_basis": tp_basis,
         }
         self._state.planning["intent"] = (
             f"[{style}] {best_name}: {str(direction).upper()} @ {entry_price} "
@@ -709,8 +1007,9 @@ class TradingLoop:
         equity = float(account.get("equity", 0.0))
         free_margin = float(account.get("margin_free", equity))
         spread_points = round(tick.spread / spec.point) if spec.point > 0 else 0.0
-        atr = regime_result.trend_strength
         session = self._data_provider.classify_session()
+        rp = self._state.risk_params or {}
+        slippage_price = float(rp.get("slippage_points", 1.0)) * float(spec.point)
 
         decision = risk.assess(
             symbol=self._symbol,
@@ -722,10 +1021,15 @@ class TradingLoop:
             spec=spec,
             spread_points=spread_points,
             session=session,
-            atr=atr,
+            atr=atr_value,
             now=datetime.now(UTC),
             existing_positions=self._broker.get_positions(self._symbol),
             free_margin=free_margin,
+            risk_per_trade_pct=float(rp.get("risk_per_trade_pct", 0.25)),
+            slippage_price=slippage_price,
+            spread_price=float(tick.spread),
+            commission_per_lot=float(rp.get("commission_per_lot", 7.0)),
+            min_reward_risk=float(rp.get("reward_risk_ratio", 1.5)),
             strategy_name=best_name,
         )
         self._state.risk = {
@@ -733,6 +1037,12 @@ class TradingLoop:
             "approved_volume": decision.approved_volume,
             "risk_amount": decision.risk_amount,
             "risk_percent": round(decision.risk_percent, 4),
+            "stop_loss": stop_loss,
+            "take_profit": take_profit,
+            "risk_distance": stop_distance,
+            "volatility_regime": vol_regime,
+            "volatility_percentile": round(vol_pct, 3),
+            "reward_risk": round(abs(take_profit - entry_price) / stop_distance, 3) if stop_distance > 0 else 0.0,
             "rejection_reason": decision.rejection_reason,
             "checks_passed": decision.checks_passed,
             "checks_failed": decision.checks_failed,
@@ -817,6 +1127,8 @@ class TradingLoop:
                 "entry_confidence": confidence,
                 "current_confidence": confidence,
                 "decision": "holding",
+                "confidence_mechanism": str(bot_cfg.get("confidence_mechanism", "balanced")),
+                "forecast_mechanism": str(bot_cfg.get("forecast_mechanism", "balanced")),
             }
             self._state.planning["decision"] = "filled"
             self._state.planning["intent"] = (
@@ -920,6 +1232,19 @@ class TradingLoop:
             struct_sl = float(current_sl) if current_sl else None
             struct_tp = float(current_tp) if current_tp else None
 
+        # ----- price forecast drives the management decision (per-bot) -----
+        forecast_mech = str(cfg.get("forecast_mechanism", "balanced"))
+        prediction = (
+            self._predict_price_adjustment(candles, atr, forecast_mech)
+            if atr > 0
+            else {"direction": "flat", "score": 0.0, "probability": 0.0,
+                  "predicted_move": 0.0, "mechanism": forecast_mech}
+        )
+        self._trade_prediction[ticket] = prediction
+        dir_sign = 1 if ptype == 0 else -1
+        # > 0 forecast agrees with the position; < 0 forecast is adverse.
+        forecast_alignment = dir_sign * float(prediction.get("score", 0.0))
+
         # ----- stop-loss: ratchet to the most protective valid level -----
         cur_sl = float(current_sl) if current_sl else None
         candidates: list[float] = []
@@ -930,6 +1255,10 @@ class TradingLoop:
         if profit_price >= ts:
             trail = max(td, atr * 0.6 if atr > 0 else td)
             candidates.append(current_price - trail if ptype == 0 else current_price + trail)
+        # Forecast turning against a winning trade -> lock in a tight stop now.
+        if forecast_alignment <= -0.25 and profit_price > 0:
+            lock = atr * 0.2 if atr > 0 else td
+            candidates.append(current_price - lock if ptype == 0 else current_price + lock)
 
         new_sl = cur_sl
         if candidates:
@@ -1020,14 +1349,18 @@ class TradingLoop:
         if conf is None:
             # Position opened externally / before tracking: seed with defaults.
             ptype = int(pos.get("type", 0))
+            style_seed = self._position_style(pos)
+            cfg_seed = self._state.bots.get(style_seed, {})
             conf = {
-                "style": self._position_style(pos),
+                "style": style_seed,
                 "direction": "buy" if ptype == 0 else "sell",
                 "stop_loss": float(pos.get("sl", 0.0)) if pos.get("sl") else None,
                 "take_profit": float(pos.get("tp", 0.0)) if pos.get("tp") else None,
                 "entry_confidence": 0.5,
                 "current_confidence": 0.5,
                 "decision": "holding",
+                "confidence_mechanism": str(cfg_seed.get("confidence_mechanism", "balanced")),
+                "forecast_mechanism": str(cfg_seed.get("forecast_mechanism", "balanced")),
             }
             self._trade_confidence[ticket] = conf
 
@@ -1052,20 +1385,49 @@ class TradingLoop:
             profit_score = 0.5
 
         trend_score = self._trend_alignment(tf_ctx, direction)
+        pred = self._trade_prediction.get(ticket) or {}
+        pred_score = float(pred.get("score", 0.0))
+        prediction_score = 0.5 + 0.5 * max(-1.0, min(1.0, direction * pred_score))
+
+        # Per-bot confidence mechanism: weights + exit thresholds.
+        style = conf.get("style")
+        if style not in self._state.bots:
+            style = "buy" if ptype == 0 else "sell"
+        conf_mech_name = str(
+            self._state.bots.get(style, {}).get("confidence_mechanism", "balanced")
+        )
+        if conf_mech_name not in _CONFIDENCE_MECHANISMS:
+            conf_mech_name = "balanced"
+        cm = _CONFIDENCE_MECHANISMS[conf_mech_name]
+        conf["confidence_mechanism"] = conf_mech_name
+        w_ent = cm["entry"]
+        w_trend = cm["trend"]
+        w_profit = cm["profit"]
+        w_pred = cm["prediction"]
+        wsum = (w_ent + w_trend + w_profit + w_pred) or 1.0
         current = max(
             0.0,
-            min(1.0, 0.40 * entry_conf + 0.35 * trend_score + 0.25 * profit_score),
+            min(
+                1.0,
+                (
+                    w_ent * entry_conf
+                    + w_trend * trend_score
+                    + w_profit * profit_score
+                    + w_pred * prediction_score
+                ) / wsum,
+            ),
         )
 
         conf["current_confidence"] = round(current, 4)
         conf["trend_score"] = round(trend_score, 4)
         conf["profit_score"] = round(profit_score, 4)
+        conf["prediction_score"] = round(prediction_score, 4)
         conf["pnl_price"] = round(pnl_price, 2)
 
-        if current < _CONF_EXIT_LOW:
+        if current < float(cm["exit_low"]):
             self._exit_position(ticket, "confidence_stop_loss")
             return
-        if current >= _CONF_TP_HIGH and profit_score >= 0.70:
+        if current >= float(cm["tp_high"]) and profit_score >= 0.70:
             self._exit_position(ticket, "confidence_take_profit")
             return
         conf["decision"] = "holding"
@@ -1200,7 +1562,13 @@ class TradingLoop:
             if ticket in open_tickets:
                 continue
             meta = self._trade_confidence.pop(ticket, None)
+            pred = self._trade_prediction.pop(ticket, None)
             if meta is not None:
+                if pred:
+                    meta["forecast_score"] = pred.get("score")
+                    meta["forecast_direction"] = pred.get("direction")
+                    if pred.get("mechanism"):
+                        meta["forecast_mechanism"] = pred.get("mechanism")
                 self._record_closed_trade(ticket, meta)
 
     def _record_closed_trade(self, ticket: int, meta: dict[str, Any]) -> None:
@@ -1251,6 +1619,10 @@ class TradingLoop:
             "risk_percent": meta.get("risk_percent"),
             "entry_confidence": meta.get("entry_confidence"),
             "exit_confidence": meta.get("current_confidence"),
+            "confidence_mechanism": meta.get("confidence_mechanism"),
+            "forecast_mechanism": meta.get("forecast_mechanism"),
+            "forecast_score": meta.get("forecast_score"),
+            "forecast_direction": meta.get("forecast_direction"),
             "exit_time": exit_time,
             "exit_price": exit_price,
             "profit": round(profit, 2),

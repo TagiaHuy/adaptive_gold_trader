@@ -85,6 +85,26 @@ def build_app(
         """Return each style bot's enable flag, limits and latest planning."""
         return state.bots_status()
 
+    @app.get("/api/strategy-weights")
+    def get_strategy_weights(_: None = Depends(require_read)) -> dict[str, Any]:
+        """Per-bot, per-strategy performance and weights learned from history."""
+        return state.strategy_stats
+
+    @app.get("/api/mechanisms")
+    def get_mechanisms(_: None = Depends(require_read)) -> dict[str, Any]:
+        """Per-bot confidence/forecast mechanism performance and current choice."""
+        return {
+            "perf": state.mechanism_perf,
+            "bots": {
+                style: {
+                    "confidence_mechanism": cfg.get("confidence_mechanism", "balanced"),
+                    "forecast_mechanism": cfg.get("forecast_mechanism", "balanced"),
+                    "auto_optimize_mechanisms": bool(cfg.get("auto_optimize_mechanisms", True)),
+                }
+                for style, cfg in state.bots.items()
+            },
+        }
+
     @app.get("/api/strategy")
     def get_strategy(_: None = Depends(require_read)) -> dict[str, Any]:
         return state.strategy
@@ -104,6 +124,7 @@ def build_app(
         state.update_trading_settings(
             symbol=body.get("symbol"),
             bots=body.get("bots"),
+            risk_params=body.get("risk_params"),
             account_login=body.get("account_login"),
             account_password=body.get("account_password"),
             account_server=body.get("account_server"),
