@@ -492,7 +492,7 @@ class TradingLoop:
             cfg = self._state.bots.get(style, {})
             timeout = float(cfg.get("limit_order_timeout_seconds", 900))
             cancel_stale = bool(cfg.get("limit_order_cancel_stale", True))
-            expired = age >= timeout
+            expired = timeout > 0 and age >= timeout
             if expired and cancel_stale and style in self._state.bots:
                 self._broker.cancel_order(ticket)
                 self._pending_limits.pop(ticket, None)
