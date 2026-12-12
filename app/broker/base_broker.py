@@ -65,10 +65,33 @@ class BaseBroker(ABC):
         ...
 
     @abstractmethod
+    def get_pending_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        """Return active pending orders (limit/stop) as a list of dicts."""
+        ...
+
+    @abstractmethod
     def modify_position(
         self, ticket: str | int, stop_loss: float | None, take_profit: float | None
     ) -> bool:
         """Modify stop loss / take profit for an open position. Returns True on success."""
+        ...
+
+    @abstractmethod
+    def modify_order(
+        self,
+        ticket: str | int,
+        *,
+        price: float | None = None,
+        stop_loss: float | None = None,
+        take_profit: float | None = None,
+        volume: float | None = None,
+    ) -> bool:
+        """Modify a pending order's price / SL / TP / volume. Returns True on success."""
+        ...
+
+    @abstractmethod
+    def cancel_order(self, ticket: str | int) -> bool:
+        """Cancel a pending order by ticket. Returns True on success."""
         ...
 
     @abstractmethod

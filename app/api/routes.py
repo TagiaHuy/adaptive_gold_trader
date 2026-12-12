@@ -34,6 +34,7 @@ def build_app(
     read_key: str = "read-key",
     control_key: str = "control-key",
     lifespan=None,
+    trading_loop=None,
 ) -> FastAPI:
     """Build the FastAPI app bound to the given state objects."""
     app = FastAPI(
@@ -135,6 +136,34 @@ def build_app(
     @app.get("/api/positions")
     def get_positions(_: None = Depends(require_read)) -> list[dict[str, Any]]:
         return state.positions
+
+    @app.get("/api/pending-orders")
+    def get_pending_orders(_: None = Depends(require_read)) -> list[dict[str, Any]]:
+        return state.pending_orders
+
+    @app.post("/api/pending-orders/{ticket}/modify")
+    def modify_pending_order(
+        ticket: str, body: dict[str, Any], _: None = Depends(require_control)
+    ) -> dict[str, Any]:
+        if trading_loop is None:
+            raise HTTPException(status_code=501, detail="trading_loop_not_available")
+        ok = trading_loop.modify_pending_order(
+            ticket,
+            price=body.get("price"),
+            stop_loss=body.get("stop_loss"),
+            take_profit=body.get("take_profit"),
+            volume=body.get("volume"),
+        )
+        return {"success": ok, "ticket": ticket}
+
+    @app.post("/api/pending-orders/{ticket}/cancel")
+    def cancel_pending_order(
+        ticket: str, _: None = Depends(require_control)
+    ) -> dict[str, Any]:
+        if trading_loop is None:
+            raise HTTPException(status_code=501, detail="trading_loop_not_available")
+        ok = trading_loop.cancel_pending_order(ticket)
+        return {"success": ok, "ticket": ticket}
 
     @app.get("/api/trade-history")
     def get_trade_history(_: None = Depends(require_read)) -> list[dict[str, Any]]:

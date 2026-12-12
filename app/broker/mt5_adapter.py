@@ -434,6 +434,54 @@ class MT5Adapter(BaseBroker):
             and result.retcode == _mt5_const("TRADE_RETCODE_DONE")
         )
 
+    def modify_order(
+        self,
+        ticket: str | int,
+        *,
+        price: float | None = None,
+        stop_loss: float | None = None,
+        take_profit: float | None = None,
+        volume: float | None = None,
+    ) -> bool:
+        """Modify a pending order's price / SL / TP / volume."""
+        mt5 = _mt5()
+        request: dict[str, Any] = {
+            "action": _mt5_const("TRADE_ACTION_MODIFY"),
+            "order": int(ticket),
+        }
+        if price is not None:
+            request["price"] = float(price)
+        if stop_loss is not None:
+            request["sl"] = float(stop_loss)
+        if take_profit is not None:
+            request["tp"] = float(take_profit)
+        if volume is not None:
+            request["volume"] = float(volume)
+        try:
+            result = mt5.order_send(request)
+        except Exception:
+            return False
+        return (
+            result is not None
+            and result.retcode == _mt5_const("TRADE_RETCODE_DONE")
+        )
+
+    def cancel_order(self, ticket: str | int) -> bool:
+        """Cancel a pending order by ticket."""
+        mt5 = _mt5()
+        request = {
+            "action": _mt5_const("TRADE_ACTION_REMOVE"),
+            "order": int(ticket),
+        }
+        try:
+            result = mt5.order_send(request)
+        except Exception:
+            return False
+        return (
+            result is not None
+            and result.retcode == _mt5_const("TRADE_RETCODE_DONE")
+        )
+
     def close_position(self, ticket: str | int) -> bool:
         mt5 = _mt5()
         positions = mt5.positions_get(ticket=int(ticket))

@@ -192,6 +192,7 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
   <section class="card" data-card="monitoring"><div class="card-head"><h2>Health</h2></div><div class="card-body" id="monitoring">&ndash;</div></section>
   <section class="card" data-card="recon"><div class="card-head"><h2>Reconciliation</h2></div><div class="card-body" id="recon">&ndash;</div></section>
   <section class="card wide" data-card="positions"><div class="card-head"><h2>Open Positions</h2></div><div class="card-body"><table><thead><tr><th>Ticket</th><th>Side</th><th>Symbol</th><th>Vol</th><th>Entry</th><th>SL</th><th>TP</th><th>P/L</th><th>Confidence</th><th>Forecast</th></tr></thead><tbody id="positionsBody"></tbody></table></div></section>
+  <section class="card wide" data-card="pending"><div class="card-head"><h2>Pending Limit Orders</h2></div><div class="card-body"><table><thead><tr><th>Ticket</th><th>Type</th><th>Price</th><th>SL</th><th>TP</th><th>Bot</th><th>Age</th><th>Status</th><th>Actions</th></tr></thead><tbody id="pendingBody"></tbody></table></div></section>
   <section class="card wide" data-card="history"><div class="card-head"><h2>Trade History</h2></div><div class="card-body"><table><thead><tr><th>Ticket</th><th>Symbol</th><th>Side</th><th>Vol</th><th>Entry</th><th>Exit</th><th>P/L</th><th>Style</th><th>Conf</th><th>Reason</th><th>Closed</th></tr></thead><tbody id="historyBody"></tbody></table></div></section>
   <section class="card" data-card="equity"><div class="card-head"><h2>Equity &amp; Drawdown</h2></div><div class="card-body charts"><div id="equityChart"></div><div id="ddChart"></div></div></section>
   <section class="card" data-card="tf"><div class="card-head"><h2>Timeframes</h2></div><div class="card-body" id="tf">&ndash;</div></section>
@@ -238,6 +239,8 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
         <label class="row"><span>Confidence mechanism</span><select id="botBuyConfMech"><option>balanced</option><option>trend</option><option>momentum</option><option>forecast</option></select></label>
         <label class="row"><span>Forecast mechanism</span><select id="botBuyForeMech"><option>balanced</option><option>trend</option><option>reversion</option><option>attack</option></select></label>
         <label class="row"><span>Auto-optimize</span><input id="botBuyAutoOpt" type="checkbox"/></label>
+        <label class="row"><span>&nbsp;&nbsp;Limit timeout (s)</span><input id="botBuyLimitTimeout" type="number" min="0" step="1"/></label>
+        <label class="row"><span>&nbsp;&nbsp;Cancel stale limits</span><input id="botBuyCancelStale" type="checkbox"/></label>
       </div>
       <div class="bot-block">
         <div class="bot-title">Sell bot <small>short only</small></div>
@@ -252,6 +255,8 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
         <label class="row"><span>Confidence mechanism</span><select id="botSellConfMech"><option>balanced</option><option>trend</option><option>momentum</option><option>forecast</option></select></label>
         <label class="row"><span>Forecast mechanism</span><select id="botSellForeMech"><option>balanced</option><option>trend</option><option>reversion</option><option>attack</option></select></label>
         <label class="row"><span>Auto-optimize</span><input id="botSellAutoOpt" type="checkbox"/></label>
+        <label class="row"><span>&nbsp;&nbsp;Limit timeout (s)</span><input id="botSellLimitTimeout" type="number" min="0" step="1"/></label>
+        <label class="row"><span>&nbsp;&nbsp;Cancel stale limits</span><input id="botSellCancelStale" type="checkbox"/></label>
       </div>
       <div class="settings-sep">Risk management</div>
       <div class="bot-block">
@@ -359,6 +364,39 @@ function renderMechanisms(m){
     });
   });
   byId('mechBody').innerHTML=rows.length?rows.join(''):'<tr><td colspan="7" class="muted">No mechanism-tagged trades yet — bots are exploring mechanisms</td></tr>';
+}
+function renderPending(po){
+  const rows=(po||[]).map(o=>{
+    const t=String(o.type||'');
+    const side=t.includes('buy')?'<span class="pos">'+esc(t)+'</span>':(t.includes('sell')?'<span class="neg">'+esc(t)+'</span>':esc(t||'pending'));
+    const status=o.expired?'<span class="neg">stale</span>':'<span class="muted">pending</span>';
+    const age=(o.age_seconds!=null?o.age_seconds:0);
+    const ageCell=age>=3600?Math.floor(age/3600)+'h'+Math.floor((age%3600)/60)+'m':age+'s';
+    return '<tr><td>'+esc(o.ticket)+'</td><td>'+side+'</td><td>'+n4(o.price)+'</td><td>'+(o.sl!=null?n4(o.sl):'&ndash;')+'</td><td>'+(o.tp!=null?n4(o.tp):'&ndash;')+'</td><td>'+esc(o.style||'')+'</td><td>'+ageCell+'</td><td>'+status+'</td><td><button style="padding:2px 6px" onclick="modifyPending(\''+esc(o.ticket)+'\','+Number(o.price||0)+')">Edit</button> <button style="padding:2px 6px" onclick="cancelPending(\''+esc(o.ticket)+'\')">Cancel</button></td></tr>';
+  }).join('');
+  byId('pendingBody').innerHTML=rows||'<tr><td colspan="9" class="muted">no pending limit orders</td></tr>';
+}
+async function modifyPending(ticket,currentPrice){
+  const p=prompt('New limit price for order '+ticket,currentPrice);
+  if(p==null)return;
+  const price=Number(p);
+  if(!(price>0)){setConn('err','invalid price');return;}
+  try{
+    const r=await fetch('/api/pending-orders/'+ticket+'/modify',{method:'POST',headers:{'X-API-Key':key.value,'Content-Type':'application/json'},body:JSON.stringify({price:price})});
+    if(!r.ok){setConn('err','modify failed: HTTP '+r.status+' (needs control-key)');return;}
+    const j=await r.json();
+    setConn(j.success?'ok':'err',j.success?('limit order '+ticket+' modified'):('modify failed'));
+  }catch(e){setConn('err','modify error '+e.message);}
+  refresh();
+}
+async function cancelPending(ticket){
+  try{
+    const r=await fetch('/api/pending-orders/'+ticket+'/cancel',{method:'POST',headers:{'X-API-Key':key.value,'Content-Type':'application/json'},body:'{}'});
+    if(!r.ok){setConn('err','cancel failed: HTTP '+r.status+' (needs control-key)');return;}
+    const j=await r.json();
+    setConn(j.success?'ok':'err',j.success?('limit order '+ticket+' cancelled'):('cancel failed'));
+  }catch(e){setConn('err','cancel error '+e.message);}
+  refresh();
 }
 function renderWeights(ws){
   const rows=[];
@@ -544,6 +582,8 @@ function loadTradingSettings(){
       byId('bot'+k+'ConfMech').value=b.confidence_mechanism||'balanced';
       byId('bot'+k+'ForeMech').value=b.forecast_mechanism||'balanced';
       byId('bot'+k+'AutoOpt').checked=b.auto_optimize_mechanisms!==false;
+      byId('bot'+k+'LimitTimeout').value=(b.limit_order_timeout_seconds!=null?b.limit_order_timeout_seconds:900);
+      byId('bot'+k+'CancelStale').checked=b.limit_order_cancel_stale!==false;
     });
     const rp=s.risk_params||{};
     byId('riskPerTrade').value=(rp.risk_per_trade_pct!=null?rp.risk_per_trade_pct:0.25);
@@ -570,6 +610,8 @@ async function saveTradingSettings(){
       confidence_mechanism:byId('bot'+k+'ConfMech').value,
       forecast_mechanism:byId('bot'+k+'ForeMech').value,
       auto_optimize_mechanisms:byId('bot'+k+'AutoOpt').checked,
+      limit_order_timeout_seconds:Number(byId('bot'+k+'LimitTimeout').value)||0,
+      limit_order_cancel_stale:byId('bot'+k+'CancelStale').checked,
     }])),
     account_login:byId('accountLogin').value?Number(byId('accountLogin').value):undefined,
     account_password:byId('accountPassword').value||undefined,
@@ -597,13 +639,13 @@ async function refresh(){
   try{
     const [s,a,m,st,rk,mo,rc,po,hi,bs]=await Promise.all(
       ['/api/status','/api/account','/api/market','/api/strategy','/api/risk','/api/monitoring','/api/reconciliation','/api/positions','/api/trade-history','/api/bots'].map(get));
-    const [pl,eq,tf,ex,lg,wts,mch]=await Promise.all(
-      ['/api/planning','/api/equity','/api/timeframe-context','/api/execution-history','/api/logs','/api/strategy-weights','/api/mechanisms'].map(get));
+    const [pl,eq,tf,ex,lg,wts,mch,pnd]=await Promise.all(
+      ['/api/planning','/api/equity','/api/timeframe-context','/api/execution-history','/api/logs','/api/strategy-weights','/api/mechanisms','/api/pending-orders'].map(get));
     renderStatus(s);renderAccount(a);renderMarket(m);renderStrategy(st);renderRisk(rk);
     renderMonitoring(mo);renderRecon(rc);renderPositions(po);renderHistory(hi);renderPlanning(pl);renderBots(bs);
     byId('equityChart').innerHTML=chart(eq.series.map(p=>p.equity),'#2fd68f');
     byId('ddChart').innerHTML=chart(eq.drawdown.map(p=>p.drawdown),'#ff6b6b');
-    renderTimeframes(tf);renderExec(ex);renderLogs(lg);renderWeights(wts);renderMechanisms(mch);
+    renderTimeframes(tf);renderExec(ex);renderLogs(lg);renderWeights(wts);renderMechanisms(mch);renderPending(pnd);
     setConn('ok','live · '+new Date().toLocaleTimeString());
     byId('updated').textContent='updated '+new Date().toLocaleTimeString();
   }catch(e){setConn('err','error '+e.message);}

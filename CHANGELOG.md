@@ -67,6 +67,17 @@ All notable changes to the Adaptive Gold Trader are documented here.
     factor, max drawdown, win rate, expectancy and risk-adjusted return
     (`PerformanceAnalyzer` now also emits Sharpe-like ratio, P/L σ and
     return-on-max-drawdown), overall and per volatility regime.
+- **Pending limit-order management**: placed limit orders are now tracked and
+  can be edited or cancelled. `GET /api/pending-orders` returns a live,
+  enriched snapshot (type, price, SL/TP, owner bot, age); `POST
+  /api/pending-orders/{ticket}/modify` re-prices (and can change SL/TP/volume)
+  and `POST /api/pending-orders/{ticket}/cancel` removes a pending order
+  (both broker-aware via `TRADE_ACTION_MODIFY` / `TRADE_ACTION_REMOVE`). The
+  engine also **evaluates unfilled orders** each tick: any order older than its
+  bot's `limit_order_timeout_seconds` is auto-cancelled (when
+  `limit_order_cancel_stale` is on), so stale entries that never fill are
+  cleaned up instead of lingering. Exposed via a "Pending Limit Orders"
+  dashboard card with Edit/Cancel actions.
 
 - **Per-style trading bots**: each trading style (scalping / intraday / swing)
   is now its own bot that can be enabled/disabled independently. Added

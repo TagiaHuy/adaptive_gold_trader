@@ -141,6 +141,8 @@ class TradingLoop:
         self._trade_prediction: dict[int, dict[str, Any]] = {}
         # Per-bot, per-strategy performance weights learned from trade history.
         self._strategy_stats: dict[str, dict[str, dict[str, Any]]] = {}
+        # Live tracking of placed limit orders (ticket -> placement metadata).
+        self._pending_limits: dict[str, dict[str, Any]] = {}
 
         self._running = False
         self._thread: threading.Thread | None = None
@@ -366,6 +368,7 @@ class TradingLoop:
         self._refresh_timeframe_context()
         self._manage_positions(tick)
         self._monitor_confidence(tick)
+        self._maintain_pending_orders(tick)
         self._evaluate_bots(tick)
         self._state.market["session"] = (
             "closed" if self._market_is_closed() else "open"
@@ -437,6 +440,115 @@ class TradingLoop:
             1 for o in orders if str(o.get("comment", "")).startswith(style)
         )
         return count
+
+    @staticmethod
+    def _order_type_name(order_type: Any) -> str:
+        """Map an MT5 order type int to a readable pending-order kind."""
+        mapping = {2: "buy_limit", 3: "sell_limit", 4: "buy_stop", 5: "sell_stop"}
+        try:
+            return mapping.get(int(order_type), "pending")
+        except (TypeError, ValueError):
+            return "pending"
+
+    def _maintain_pending_orders(self, tick: Any) -> None:
+        """Track pending limit orders and auto-cancel stale (unfilled) ones.
+
+        Reconciles the broker's live pending orders against the recorded
+        placement time, computes each order's age and cancels orders that have
+        been unfilled past their bot's ``limit_order_timeout_seconds`` (when
+        ``limit_order_cancel_stale`` is enabled). The enriched snapshot is
+        published to the dashboard via ``state.pending_orders``.
+        """
+        try:
+            orders = self._broker.get_pending_orders(self._symbol)
+        except Exception:
+            orders = []
+        now = time.time()
+        live_tickets: set[str] = set()
+        for o in orders:
+            ticket = str(o.get("ticket", "")) if o.get("ticket") is not None else ""
+            if not ticket:
+                continue
+            live_tickets.add(ticket)
+            if ticket not in self._pending_limits:
+                self._pending_limits[ticket] = {
+                    "placed_at": now,
+                    "symbol": o.get("symbol") or self._symbol,
+                }
+        for ticket in list(self._pending_limits):
+            if ticket not in live_tickets:
+                self._pending_limits.pop(ticket, None)
+
+        snapshot: list[dict[str, Any]] = []
+        for o in orders:
+            ticket = str(o.get("ticket", "")) if o.get("ticket") is not None else ""
+            if not ticket:
+                continue
+            meta = self._pending_limits.get(ticket) or {}
+            placed_at = float(meta.get("placed_at", now))
+            age = max(0.0, now - placed_at)
+            comment = str(o.get("comment", "") or "")
+            style = comment.split("_")[0] if "_" in comment else "external"
+            cfg = self._state.bots.get(style, {})
+            timeout = float(cfg.get("limit_order_timeout_seconds", 900))
+            cancel_stale = bool(cfg.get("limit_order_cancel_stale", True))
+            expired = age >= timeout
+            if expired and cancel_stale and style in self._state.bots:
+                self._broker.cancel_order(ticket)
+                self._pending_limits.pop(ticket, None)
+                self._state.add_log(
+                    "info",
+                    f"cancelled stale {style} limit order {ticket} "
+                    f"(unfilled {int(age)}s > {int(timeout)}s)",
+                )
+                continue
+            snapshot.append({
+                "ticket": ticket,
+                "symbol": o.get("symbol") or self._symbol,
+                "type": self._order_type_name(o.get("type")),
+                "volume": float(o.get("volume_current") or o.get("volume_initial") or 0.0),
+                "price": float(o.get("price_open", 0.0) or 0.0),
+                "sl": float(o.get("sl", 0.0)) if o.get("sl") else None,
+                "tp": float(o.get("tp", 0.0)) if o.get("tp") else None,
+                "comment": comment,
+                "style": style,
+                "placed_at": datetime.fromtimestamp(placed_at, tz=UTC).isoformat(),
+                "age_seconds": int(age),
+                "expired": expired,
+                "timeout_seconds": int(timeout),
+                "auto_cancel": cancel_stale,
+            })
+        self._state.pending_orders = snapshot
+
+    def modify_pending_order(
+        self,
+        ticket: str | int,
+        *,
+        price: float | None = None,
+        stop_loss: float | None = None,
+        take_profit: float | None = None,
+        volume: float | None = None,
+    ) -> bool:
+        """Modify a pending order's price / SL / TP / volume."""
+        ok = self._broker.modify_order(
+            ticket, price=price, stop_loss=stop_loss,
+            take_profit=take_profit, volume=volume,
+        )
+        if ok:
+            self._state.add_log("info", f"modified pending order {ticket}")
+        else:
+            self._state.add_log("error", f"failed to modify pending order {ticket}")
+        return ok
+
+    def cancel_pending_order(self, ticket: str | int) -> bool:
+        """Cancel a pending order by ticket."""
+        ok = self._broker.cancel_order(ticket)
+        self._pending_limits.pop(str(ticket), None)
+        if ok:
+            self._state.add_log("info", f"cancelled pending order {ticket}")
+        else:
+            self._state.add_log("error", f"failed to cancel pending order {ticket}")
+        return ok
 
     def _market_is_closed(self) -> bool:
         """True while the broker last reported the market closed (with backoff)."""
@@ -1136,6 +1248,13 @@ class TradingLoop:
                 f"@ {result.avg_price} (ticket {result.broker_ticket})"
             )
         elif str(result.status) == "open":
+            if result.broker_ticket:
+                self._pending_limits[str(result.broker_ticket)] = {
+                    "placed_at": time.time(),
+                    "symbol": self._symbol,
+                    "style": style,
+                    "strategy": best_name,
+                }
             self._state.planning["decision"] = "limit_placed"
             self._state.planning["intent"] = (
                 f"[{style}] LIMIT ORDER PLACED @ {entry_price} "

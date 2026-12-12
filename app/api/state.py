@@ -44,6 +44,8 @@ class EngineState:
                 "trailing_distance": 1.5,
                 "limit_orders_enabled": False,
                 "limit_order_offset": 1.0,
+                "limit_order_timeout_seconds": 900,
+                "limit_order_cancel_stale": True,
                 "confidence_mechanism": "balanced",
                 "forecast_mechanism": "balanced",
                 "auto_optimize_mechanisms": True,
@@ -57,6 +59,8 @@ class EngineState:
                 "trailing_distance": 1.5,
                 "limit_orders_enabled": False,
                 "limit_order_offset": 1.0,
+                "limit_order_timeout_seconds": 900,
+                "limit_order_cancel_stale": True,
                 "confidence_mechanism": "balanced",
                 "forecast_mechanism": "balanced",
                 "auto_optimize_mechanisms": True,
@@ -78,6 +82,7 @@ class EngineState:
         }
     )
     positions: list[dict[str, Any]] = field(default_factory=list)
+    pending_orders: list[dict[str, Any]] = field(default_factory=list)
     trade_history: list[dict[str, Any]] = field(default_factory=list)
     discrepancies: dict[str, list[str]] = field(default_factory=dict)
     timeframe_context: dict[str, Any] = field(default_factory=dict)
@@ -260,6 +265,11 @@ class EngineState:
                     entry["trade_management_enabled"] = bool(value["trade_management_enabled"])
                 if "limit_orders_enabled" in value:
                     entry["limit_orders_enabled"] = bool(value["limit_orders_enabled"])
+                if "limit_order_cancel_stale" in value:
+                    entry["limit_order_cancel_stale"] = bool(value["limit_order_cancel_stale"])
+                timeout = value.get("limit_order_timeout_seconds")
+                if isinstance(timeout, (int, float)):
+                    entry["limit_order_timeout_seconds"] = max(0.0, float(timeout))
                 for f in ("breakeven_points", "trailing_start_points", "trailing_distance", "limit_order_offset"):
                     v = value.get(f)
                     if isinstance(v, (int, float)):

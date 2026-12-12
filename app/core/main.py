@@ -91,7 +91,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
 
     trading_loop = TradingLoop(state=state)
 
-    app = build_app(state, health, alerts, lifespan=lifespan)
+    app = build_app(state, health, alerts, lifespan=lifespan, trading_loop=trading_loop)
     app.state.engine = state
     app.state.health = health
     app.state.alerts = alerts
