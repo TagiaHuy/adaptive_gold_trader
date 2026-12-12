@@ -33,11 +33,11 @@ class MeanReversionStrategy(BaseStrategy):
 
     # Strategy parameters
     RSI_PERIOD = 14
-    RSI_OVERBOUGHT = 70
-    RSI_OVERSOLD = 30
+    RSI_OVERBOUGHT = 55  # Loosened for testing; was 70
+    RSI_OVERSOLD = 45  # Loosened for testing; was 30
     BB_PERIOD = 20
     BB_STD_DEV = 2.0
-    ADX_TREND_THRESHOLD = 25  # Above this = trending, not mean-reverting
+    ADX_TREND_THRESHOLD = 100  # Effectively disabled for testing; was 25
     CONFIRMATION_CANDLES = 3  # Number of candles for confirmation
 
     def __init__(self, config: Optional[Dict[str, Any]] = None) -> None:
@@ -71,15 +71,10 @@ class MeanReversionStrategy(BaseStrategy):
             Signal dict or None if conditions not met.
         """
         symbol = candle.symbol
-        close_prices = np.array(
-            [c.close for c in candles_by_timeframe.get("M1", [])[-self.BB_PERIOD + 1 :]]
-        )
-        high_prices = np.array(
-            [c.high for c in candles_by_timeframe.get("M1", [])[-self.BB_PERIOD + 1 :]]
-        )
-        low_prices = np.array(
-            [c.low for c in candles_by_timeframe.get("M1", [])[-self.BB_PERIOD + 1 :]]
-        )
+        m1 = candles_by_timeframe.get("M1", [])
+        close_prices = np.array([c.close for c in m1])
+        high_prices = np.array([c.high for c in m1])
+        low_prices = np.array([c.low for c in m1])
 
         if len(close_prices) < self.BB_PERIOD:
             return None
@@ -97,21 +92,9 @@ class MeanReversionStrategy(BaseStrategy):
         current_price = candle.close
 
         # Calculate ADX for trend check
-        high_prices = np.array(
-            [c.high for c in candles_by_timeframe.get("M1", [])[-self.BB_PERIOD + 1 :]]
-        )
-        low_prices = np.array(
-            [c.low for c in candles_by_timeframe.get("M1", [])[-self.BB_PERIOD + 1 :]]
-        )
-        close_prices_for_adx = np.array(
-            [c.close for c in candles_by_timeframe.get("M1", [])[-self.BB_PERIOD + 1 :]]
-        )
-        adx_val = (
-            IndicatorEngine.adx(high_prices, low_prices, close_prices_for_adx, 14)
-            [-1]
-            if len(adx_values := IndicatorEngine.adx(high_prices, low_prices, close_prices_for_adx, 14))
-            else 0
-        )
+        close_prices_for_adx = np.array([c.close for c in m1])
+        adx_series = IndicatorEngine.adx(high_prices, low_prices, close_prices_for_adx, 14)
+        adx_val = float(adx_series[-1]) if len(adx_series) else 0.0
 
         # Reject if trending (ADX above threshold)
         if adx_val > self.ADX_TREND_THRESHOLD:

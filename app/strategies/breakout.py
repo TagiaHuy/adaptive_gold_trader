@@ -35,7 +35,7 @@ class BreakoutStrategy(BaseStrategy):
     # Strategy parameters
     LOOKBACK_PERIOD = 20  # Period to identify support/resistance
     ATR_PERIOD = 14
-    ATR_CONFIRMATION_MULTIPLE = 1.5  # Price must move beyond ATR * multiple
+    ATR_CONFIRMATION_MULTIPLE = 0.3  # Price must move beyond ATR * multiple (loosened; was 1.5)
     MIN_BREAKOUT_STRENGTH = 0.6  # Minimum fraction of ATR for confirmation
     CONFIRMATION_CANDLES = 3  # Number of candles to confirm breakout
 

@@ -7,12 +7,14 @@ and exposes the FastAPI application. Live trading is disabled by design.
 from __future__ import annotations
 
 import logging
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
 from app.api.routes import build_app
 from app.api.state import EngineState
 from app.core.config import ConfigLoader
+from app.core.engine_loop import TradingLoop
 from app.monitoring.alert_manager import AlertManager
 from app.monitoring.health_monitor import HealthMonitor
 from app.storage.database import Database
@@ -33,6 +35,23 @@ def configure_logging(level: str = "INFO") -> None:
     )
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Manage trading loop lifecycle with the FastAPI server."""
+    loop: TradingLoop | None = app.state.trading_loop
+    if loop is not None:
+        loop.start()
+        app.state.health.set_broker_connected(loop.is_running)
+        app.state.alerts.add("info", "trading loop started (DEMO)")
+    try:
+        yield
+    finally:
+        if loop is not None:
+            loop.stop()
+            app.state.health.set_broker_connected(False)
+            app.state.alerts.add("info", "trading loop stopped")
+
+
 def create_app(database_url: str | None = None) -> FastAPI:
     """Build the wired application (safe to import; no server started)."""
     level = "INFO"
@@ -49,6 +68,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
     log.info("Starting Adaptive Gold Trader (DEMO only)")
 
     state = EngineState(mode="demo")
+    state.load_settings()
     health = HealthMonitor()
     health.set_broker_connected(False)
     health.mark_data()
@@ -69,10 +89,13 @@ def create_app(database_url: str | None = None) -> FastAPI:
         health.record_error()
         alerts.add("critical", "database initialization failed")
 
-    app = build_app(state, health, alerts)
+    trading_loop = TradingLoop(state=state)
+
+    app = build_app(state, health, alerts, lifespan=lifespan)
     app.state.engine = state
     app.state.health = health
     app.state.alerts = alerts
+    app.state.trading_loop = trading_loop
     if db is not None:
         app.state.db = db
         app.state.trade_repo = TradeRepository(db)

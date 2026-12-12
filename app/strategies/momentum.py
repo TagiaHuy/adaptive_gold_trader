@@ -39,8 +39,8 @@ class MomentumStrategy(BaseStrategy):
     MACD_FAST = 12
     MACD_SLOW = 26
     MACD_SIGNAL = 9
-    MOMENTUM_STRENGTH_THRESHOLD = 0.6  # Minimum momentum strength
-    MOMENTUM_CONFIRMATION = "both"  # "both", "rsi", "macd", or "either"
+    MOMENTUM_STRENGTH_THRESHOLD = 0.1  # Minimum momentum strength (loosened for testing; was 0.6)
+    MOMENTUM_CONFIRMATION = "rsi"  # Loosened: RSI only (was "both")
 
     def __init__(self, config: Optional[Dict[str, Any]] = None) -> None:
         super().__init__(config)
@@ -79,7 +79,7 @@ class MomentumStrategy(BaseStrategy):
         """
         symbol = candle.symbol
         close_prices = np.array(
-            [c.close for c in candles_by_timeframe.get("M1", [])[-self.RSI_PERIOD + 1 :]]
+            [c.close for c in candles_by_timeframe.get("M1", [])]
         )
 
         if len(close_prices) < self.RSI_PERIOD + 1:

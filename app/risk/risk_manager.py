@@ -51,12 +51,37 @@ class RiskManager:
             sizer=PositionSizer(risk_per_trade_pct=0.25, max_risk_percent=0.25),
             stops=StopManager(min_reward_risk=1.5),
             filters=TradingFilter(
-                spread_filter=SpreadFilter(max_spread_points=50),
+                spread_filter=SpreadFilter(max_spread_points=100000),  # loose: engine filters spread vs ATR
                 session_filter=SessionFilter(allowed_sessions=None),
                 volatility_filter=VolatilityFilter(),
-                news_filter=NewsFilter(failsafe_policy="reject"),
+                news_filter=NewsFilter(failsafe_policy="allow"),  # allow (was reject) for testing
             ),
             exposure=ExposureManager(max_open_positions=2, max_aggregate_risk_pct=0.75),
+            margin=MarginManager(free_margin_reserve_pct=30.0),
+            circuit=CircuitBreaker(
+                daily_loss_limit_pct=1.0,
+                max_drawdown_pct=5.0,
+                max_daily_trades=10,
+                require_authorized_reset=True,
+            ),
+        )
+
+    @classmethod
+    def default_with_positions(cls, max_open_positions: int = 2) -> RiskManager:
+        """Build a manager using DEMO defaults with a custom max open positions."""
+        return cls(
+            sizer=PositionSizer(risk_per_trade_pct=0.25, max_risk_percent=0.25),
+            stops=StopManager(min_reward_risk=1.5),
+            filters=TradingFilter(
+                spread_filter=SpreadFilter(max_spread_points=100000),  # loose: engine filters spread vs ATR
+                session_filter=SessionFilter(allowed_sessions=None),
+                volatility_filter=VolatilityFilter(),
+                news_filter=NewsFilter(failsafe_policy="allow"),
+            ),
+            exposure=ExposureManager(
+                max_open_positions=max_open_positions,
+                max_aggregate_risk_pct=0.75,
+            ),
             margin=MarginManager(free_margin_reserve_pct=30.0),
             circuit=CircuitBreaker(
                 daily_loss_limit_pct=1.0,

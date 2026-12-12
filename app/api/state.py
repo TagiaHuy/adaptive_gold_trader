@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import json
+import os
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
+
+# Where the user's trading settings are persisted so they survive restarts.
+_SETTINGS_PATH = os.environ.get(
+    "AGT_SETTINGS_PATH", os.path.join("data", "trading_settings.json")
+)
 
 
 @dataclass
@@ -16,10 +23,51 @@ class EngineState:
     emergency_stop: bool = False
     emergency_reason: str | None = None
     started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    symbol: str = ""
     account: dict[str, Any] = field(default_factory=dict)
+    account_login: int = 5060242394
+    account_password: str = ""
+    account_server: str = "MetaQuotes-Demo"
+    account_path: str = ""
     market: dict[str, Any] = field(default_factory=dict)
     strategy: dict[str, Any] = field(default_factory=dict)
     risk: dict[str, Any] = field(default_factory=dict)
+    planning: dict[str, Any] = field(default_factory=dict)
+    bots: dict[str, dict[str, Any]] = field(
+        default_factory=lambda: {
+            "scalping": {
+                "enabled": True,
+                "max_orders": 2,
+                "trade_management_enabled": True,
+                "breakeven_points": 1.5,
+                "trailing_start_points": 2.5,
+                "trailing_distance": 1.5,
+                "limit_orders_enabled": False,
+                "limit_order_offset": 1.0,
+            },
+            "intraday": {
+                "enabled": True,
+                "max_orders": 2,
+                "trade_management_enabled": True,
+                "breakeven_points": 1.5,
+                "trailing_start_points": 2.5,
+                "trailing_distance": 1.5,
+                "limit_orders_enabled": False,
+                "limit_order_offset": 1.0,
+            },
+            "swing": {
+                "enabled": True,
+                "max_orders": 2,
+                "trade_management_enabled": True,
+                "breakeven_points": 1.5,
+                "trailing_start_points": 2.5,
+                "trailing_distance": 1.5,
+                "limit_orders_enabled": False,
+                "limit_order_offset": 1.0,
+            },
+        }
+    )
+    bot_planning: dict[str, dict[str, Any]] = field(default_factory=dict)
     positions: list[dict[str, Any]] = field(default_factory=list)
     trade_history: list[dict[str, Any]] = field(default_factory=list)
     discrepancies: dict[str, list[str]] = field(default_factory=dict)
@@ -93,6 +141,129 @@ class EngineState:
 
     def trading_mode(self) -> str:
         return self.mode
+
+    def trading_settings(self) -> dict[str, Any]:
+        """Return the current trading-style settings."""
+        return {
+            "symbol": self.symbol,
+            "bots": {k: dict(v) for k, v in self.bots.items()},
+            "account_login": self.account_login,
+            "account_server": self.account_server,
+            "account_path": self.account_path,
+        }
+
+    def bots_status(self) -> list[dict[str, Any]]:
+        """Return per-bot configuration plus latest planning for the dashboard."""
+        result: list[dict[str, Any]] = []
+        for style, cfg in self.bots.items():
+            result.append(
+                {
+                    "style": style,
+                    "symbol": self.symbol,
+                    "enabled": bool(cfg.get("enabled", False)),
+                    "max_orders": int(cfg.get("max_orders", 2)),
+                    "planning": dict(self.bot_planning.get(style, {})),
+                }
+            )
+        return result
+
+    def load_settings(self) -> None:
+        """Load persisted trading settings from disk (best-effort)."""
+        try:
+            with open(_SETTINGS_PATH, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict):
+            return
+        if data.get("symbol"):
+            self.symbol = str(data.get("symbol")).strip()
+        if isinstance(data.get("bots"), dict):
+            for key, value in data["bots"].items():
+                if isinstance(value, dict):
+                    entry = self.bots.setdefault(str(key), {})
+                    entry.update(value)
+        if data.get("account_login") is not None:
+            try:
+                self.account_login = int(data["account_login"])
+            except (TypeError, ValueError):
+                pass
+        if data.get("account_password") is not None:
+            self.account_password = str(data["account_password"])
+        if data.get("account_server") is not None:
+            self.account_server = str(data["account_server"])
+        if data.get("account_path") is not None:
+            self.account_path = str(data["account_path"])
+
+    def save_settings(self) -> None:
+        """Persist trading settings to disk (best-effort)."""
+        payload = {
+            "symbol": self.symbol,
+            "bots": {k: dict(v) for k, v in self.bots.items()},
+            "account_login": self.account_login,
+            "account_password": self.account_password,
+            "account_server": self.account_server,
+            "account_path": self.account_path,
+        }
+        try:
+            directory = os.path.dirname(_SETTINGS_PATH)
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+            with open(_SETTINGS_PATH, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, indent=2)
+        except OSError:
+            pass
+
+    def update_trading_settings(
+        self,
+        symbol: str | None = None,
+        bots: dict[str, dict[str, Any]] | None = None,
+        account_login: int | None = None,
+        account_password: str | None = None,
+        account_server: str | None = None,
+        account_path: str | None = None,
+    ) -> None:
+        """Update trading-style settings (partial update)."""
+        if symbol is not None:
+            cleaned = str(symbol).strip()
+            if cleaned:
+                self.symbol = cleaned
+        if bots is not None:
+            for key, value in bots.items():
+                entry = self.bots.setdefault(str(key), {
+                    "enabled": True, "max_orders": 2,
+                    "trade_management_enabled": True,
+                    "breakeven_points": 1.5,
+                    "trailing_start_points": 2.5,
+                    "trailing_distance": 1.5,
+                    "limit_orders_enabled": False,
+                    "limit_order_offset": 1.0,
+                })
+                if "enabled" in value:
+                    entry["enabled"] = bool(value["enabled"])
+                mo = value.get("max_orders")
+                if isinstance(mo, int) and 0 <= mo <= 100:
+                    entry["max_orders"] = mo
+                if "trade_management_enabled" in value:
+                    entry["trade_management_enabled"] = bool(value["trade_management_enabled"])
+                if "limit_orders_enabled" in value:
+                    entry["limit_orders_enabled"] = bool(value["limit_orders_enabled"])
+                for f in ("breakeven_points", "trailing_start_points", "trailing_distance", "limit_order_offset"):
+                    v = value.get(f)
+                    if isinstance(v, (int, float)):
+                        entry[f] = max(0.0, float(v))
+        if account_login is not None:
+            try:
+                self.account_login = int(account_login)
+            except (TypeError, ValueError):
+                pass
+        if account_password is not None and str(account_password) != "":
+            self.account_password = str(account_password)
+        if account_server is not None and str(account_server).strip():
+            self.account_server = str(account_server).strip()
+        if account_path is not None:
+            self.account_path = str(account_path).strip()
+        self.save_settings()
 
     def status(self) -> dict[str, Any]:
         running = not self.paused and not self.emergency_stop

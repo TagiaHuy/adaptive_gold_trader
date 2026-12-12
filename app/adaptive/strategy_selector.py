@@ -25,22 +25,37 @@ class StrategySelector:
     """
 
     # Regime to strategy mapping
-    # Each regime maps to a set of strategy names that are applicable
+    # Each regime maps to a set of strategy names that are applicable.
+    # Broadened for testing: all four strategies are eligible in every regime.
     REGIME_STRATEGY_MAP: ClassVar[dict[MarketRegime, set[str]]] = {
-        # Trending up - trend following strategies
-        MarketRegime.TRENDING_UP: {"TrendFollowingStrategy", "MomentumStrategy"},
-        # Trending down - trend following strategies
-        MarketRegime.TRENDING_DOWN: {"TrendFollowingStrategy", "MomentumStrategy"},
-        # Ranging - mean reversion strategies
-        MarketRegime.RANGING: {"MeanReversionStrategy"},
-        # High volatility - breakout strategies
-        MarketRegime.HIGH_VOLATILITY: {"BreakoutStrategy"},
-        # Low volatility - mean reversion strategies
-        MarketRegime.LOW_VOLATILITY: {"MeanReversionStrategy"},
-        # Breakout - breakout strategies
-        MarketRegime.BREAKOUT: {"BreakoutStrategy"},
-        # Uncertain - conservative strategies
-        MarketRegime.UNCERTAIN: {"MeanReversionStrategy"},
+        MarketRegime.TRENDING_UP: {
+            "TrendFollowingStrategy", "MomentumStrategy",
+            "MeanReversionStrategy", "BreakoutStrategy", "ScalpingStrategy",
+        },
+        MarketRegime.TRENDING_DOWN: {
+            "TrendFollowingStrategy", "MomentumStrategy",
+            "MeanReversionStrategy", "BreakoutStrategy", "ScalpingStrategy",
+        },
+        MarketRegime.RANGING: {
+            "TrendFollowingStrategy", "MomentumStrategy",
+            "MeanReversionStrategy", "BreakoutStrategy", "ScalpingStrategy",
+        },
+        MarketRegime.HIGH_VOLATILITY: {
+            "TrendFollowingStrategy", "MomentumStrategy",
+            "MeanReversionStrategy", "BreakoutStrategy", "ScalpingStrategy",
+        },
+        MarketRegime.LOW_VOLATILITY: {
+            "TrendFollowingStrategy", "MomentumStrategy",
+            "MeanReversionStrategy", "BreakoutStrategy", "ScalpingStrategy",
+        },
+        MarketRegime.BREAKOUT: {
+            "TrendFollowingStrategy", "MomentumStrategy",
+            "MeanReversionStrategy", "BreakoutStrategy", "ScalpingStrategy",
+        },
+        MarketRegime.UNCERTAIN: {
+            "TrendFollowingStrategy", "MomentumStrategy",
+            "MeanReversionStrategy", "BreakoutStrategy", "ScalpingStrategy",
+        },
     }
 
     # Trading style to timeframe profile mapping
@@ -51,13 +66,9 @@ class StrategySelector:
         TradingStyle.ADAPTIVE: {"M1", "M5", "H1", "H4", "D1"},
     }
 
-    # Incompatible strategy pairs (strategies that shouldn't run simultaneously)
-    INCOMPATIBLE_PAIRS: ClassVar[dict[tuple[str, str], bool]] = {
-        # Mean reversion vs trend following in strong trends
-        ("MeanReversionStrategy", "TrendFollowingStrategy"): True,
-        # Breakout vs trend following during trending markets
-        ("BreakoutStrategy", "TrendFollowingStrategy"): True,
-    }
+    # Incompatible strategy pairs (strategies that shouldn't run simultaneously).
+    # Cleared for testing so all four strategies can generate signals.
+    INCOMPATIBLE_PAIRS: ClassVar[dict[tuple[str, str], bool]] = {}
 
     def __init__(self) -> None:
         self._selected_strategies: set[str] = set()
@@ -185,5 +196,10 @@ class StrategySelector:
             "style": "momentum",
             "description": "Momentum using RSI and MACD",
             "typical_timeframes": ["M5", "H1", "H4"],
+        },
+        "ScalpingStrategy": {
+            "style": "scalping",
+            "description": "Fast EMA crossover scalping with ATR stops",
+            "typical_timeframes": ["M1", "M5"],
         },
     }

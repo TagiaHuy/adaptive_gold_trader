@@ -36,7 +36,7 @@ class TrendFollowingStrategy(BaseStrategy):
     FAST_EMA_PERIOD = 10
     SLOW_EMA_PERIOD = 21
     ADX_PERIOD = 14
-    ADX_THRESHOLD = 25  # Minimum trend strength
+    ADX_THRESHOLD = 10  # Minimum trend strength (loosened for testing; was 25)
     MACD_FAST = 12
     MACD_SLOW = 26
     MACD_SIGNAL = 9
@@ -109,69 +109,56 @@ class TrendFollowingStrategy(BaseStrategy):
         higher_timeframe_trend = "up" if fast_current > slow_current else "down"
 
         # --- BUY SIGNAL ---
-        # EMA fast crosses above slow (bullish crossover)
-        bullish_crossover = fast_prev <= slow_prev and fast_current > slow_current
+        # Loosened for testing: fast EMA above slow EMA (persistent uptrend,
+        # not requiring a fresh crossover bar).
+        bullish = fast_current > slow_current
         # ADX confirms trend strength
         adx_confirmed = adx_current >= self.ADX_THRESHOLD
-        # MACD confirms
-        macd_confirmed = macd_current > 0 and macd_hist_current > 0
-        # Price above both EMAs
-        price_above_emas = candle.close > fast_current and candle.close > slow_current
+        # MACD confirms (loosened: line above zero only)
+        macd_confirmed = macd_current > 0
 
-        if bullish_crossover and adx_confirmed and macd_confirmed and price_above_emas:
-            # Pullback check: price should not be too extended
-            # (simplified: just check price is near EMA support)
-            distance_to_fast = abs(candle.close - fast_current) / fast_current
-            distance_to_slow = abs(candle.close - slow_current) / slow_current
-            if distance_to_fast < self.PULLBACK_RATIO or distance_to_slow < self.PULLBACK_RATIO:
-                return {
-                    "direction": TradeDirection.BUY,
-                    "price": candle.close,
-                    "stop_loss": None,  # Will be calculated by risk management
-                    "take_profit": None,
-                    "confidence": min(1.0, adx_current / 50.0 * 0.6 + 0.4),  # 0.4 to 1.0
-                    "strength": SignalStrength.STRONG,
-                    "regime": "trending_up",
-                    "metadata": {
-                        "fast_ema": fast_current,
-                        "slow_ema": slow_current,
-                        "adx": adx_current,
-                        "macd": macd_current,
-                        "higher_timeframe_trend": "up",
-                    },
-                }
+        if bullish and adx_confirmed and macd_confirmed:
+            return {
+                "direction": TradeDirection.BUY,
+                "price": candle.close,
+                "stop_loss": None,  # Will be calculated by risk management
+                "take_profit": None,
+                "confidence": min(1.0, adx_current / 50.0 * 0.6 + 0.4),  # 0.4 to 1.0
+                "strength": SignalStrength.STRONG,
+                "regime": "trending_up",
+                "metadata": {
+                    "fast_ema": fast_current,
+                    "slow_ema": slow_current,
+                    "adx": adx_current,
+                    "macd": macd_current,
+                    "higher_timeframe_trend": "up",
+                },
+            }
 
         # --- SELL SIGNAL ---
-        # EMA fast crosses below slow (bearish crossover)
-        bearish_crossover = fast_prev >= slow_prev and fast_current < slow_current
-        # ADX confirms trend strength
+        # Loosened for testing: fast EMA below slow EMA (persistent downtrend).
+        bearish = fast_current < slow_current
         adx_confirmed_bear = adx_current >= self.ADX_THRESHOLD
-        # MACD confirms
-        macd_confirmed_bear = macd_current < 0 and macd_hist_current < 0
-        # Price below both EMAs
-        price_below_emas = candle.close < fast_current and candle.close < slow_current
+        # MACD confirms (loosened: line below zero only)
+        macd_confirmed_bear = macd_current < 0
 
-        if bearish_crossover and adx_confirmed_bear and macd_confirmed_bear and price_below_emas:
-            # Pullback check
-            distance_to_fast = abs(candle.close - fast_current) / fast_current
-            distance_to_slow = abs(candle.close - slow_current) / slow_current
-            if distance_to_fast < self.PULLBACK_RATIO or distance_to_slow < self.PULLBACK_RATIO:
-                return {
-                    "direction": TradeDirection.SELL,
-                    "price": candle.close,
-                    "stop_loss": None,
-                    "take_profit": None,
-                    "confidence": min(1.0, adx_current / 50.0 * 0.6 + 0.4),
-                    "strength": SignalStrength.STRONG,
-                    "regime": "trending_down",
-                    "metadata": {
-                        "fast_ema": fast_current,
-                        "slow_ema": slow_current,
-                        "adx": adx_current,
-                        "macd": macd_current,
-                        "higher_timeframe_trend": "down",
-                    },
-                }
+        if bearish and adx_confirmed_bear and macd_confirmed_bear:
+            return {
+                "direction": TradeDirection.SELL,
+                "price": candle.close,
+                "stop_loss": None,
+                "take_profit": None,
+                "confidence": min(1.0, adx_current / 50.0 * 0.6 + 0.4),
+                "strength": SignalStrength.STRONG,
+                "regime": "trending_down",
+                "metadata": {
+                    "fast_ema": fast_current,
+                    "slow_ema": slow_current,
+                    "adx": adx_current,
+                    "macd": macd_current,
+                    "higher_timeframe_trend": "down",
+                },
+            }
 
         return None
 

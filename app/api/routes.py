@@ -21,6 +21,7 @@ from app.api.schemas import (
     StatusResponse,
 )
 from app.api.state import EngineState
+from app.broker.mt5_adapter import list_available_symbols
 from app.monitoring.alert_manager import AlertManager
 from app.monitoring.health_monitor import HealthMonitor
 
@@ -32,9 +33,14 @@ def build_app(
     *,
     read_key: str = "read-key",
     control_key: str = "control-key",
+    lifespan=None,
 ) -> FastAPI:
     """Build the FastAPI app bound to the given state objects."""
-    app = FastAPI(title="Adaptive Gold Trader API", version="1.0")
+    app = FastAPI(
+        title="Adaptive Gold Trader API",
+        version="1.0",
+        lifespan=lifespan,
+    )
 
     @app.get("/", include_in_schema=False)
     def dashboard() -> HTMLResponse:
@@ -66,9 +72,44 @@ def build_app(
     def get_market(_: None = Depends(require_read)) -> dict[str, Any]:
         return state.market
 
+    @app.get("/api/symbols")
+    def get_symbols(_: None = Depends(require_read)) -> list[dict[str, Any]]:
+        """List tradable symbols currently visible on the MT5 terminal."""
+        try:
+            return list_available_symbols()
+        except Exception:
+            return []
+
+    @app.get("/api/bots")
+    def get_bots(_: None = Depends(require_read)) -> list[dict[str, Any]]:
+        """Return each style bot's enable flag, limits and latest planning."""
+        return state.bots_status()
+
     @app.get("/api/strategy")
     def get_strategy(_: None = Depends(require_read)) -> dict[str, Any]:
         return state.strategy
+
+    @app.get("/api/planning")
+    def get_planning(_: None = Depends(require_read)) -> dict[str, Any]:
+        return state.planning
+
+    @app.get("/api/settings")
+    def get_settings(_: None = Depends(require_read)) -> dict[str, Any]:
+        return state.trading_settings()
+
+    @app.post("/api/settings")
+    def set_settings(
+        body: dict[str, Any], _: None = Depends(require_control)
+    ) -> dict[str, Any]:
+        state.update_trading_settings(
+            symbol=body.get("symbol"),
+            bots=body.get("bots"),
+            account_login=body.get("account_login"),
+            account_password=body.get("account_password"),
+            account_server=body.get("account_server"),
+            account_path=body.get("account_path"),
+        )
+        return state.trading_settings()
 
     @app.get("/api/positions")
     def get_positions(_: None = Depends(require_read)) -> list[dict[str, Any]]:
