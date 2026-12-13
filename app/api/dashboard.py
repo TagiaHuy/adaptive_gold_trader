@@ -248,6 +248,9 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
         <label class="row"><span>&nbsp;&nbsp;Counter RSI oversold</span><input id="botBuyCounterRsiLow" type="number" min="0" max="100" step="1"/></label>
         <label class="row"><span>&nbsp;&nbsp;Counter RSI overbought</span><input id="botBuyCounterRsiHigh" type="number" min="0" max="100" step="1"/></label>
         <label class="row"><span>&nbsp;&nbsp;Counter ADX veto</span><input id="botBuyCounterAdx" type="number" min="0" max="100" step="1"/></label>
+        <label class="row"><span>Min confidence</span><input id="botBuyMinConf" type="number" min="0" max="1" step="0.05"/></label>
+        <label class="row"><span>Min trend align</span><input id="botBuyMinAlign" type="number" min="0" max="1" step="0.05"/></label>
+        <label class="row"><span>Skip uncertain</span><input id="botBuySkipUncertain" type="checkbox"/></label>
       </div>
       <div class="bot-block">
         <div class="bot-title">Sell bot <small>short only</small></div>
@@ -271,6 +274,9 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
         <label class="row"><span>&nbsp;&nbsp;Counter RSI oversold</span><input id="botSellCounterRsiLow" type="number" min="0" max="100" step="1"/></label>
         <label class="row"><span>&nbsp;&nbsp;Counter RSI overbought</span><input id="botSellCounterRsiHigh" type="number" min="0" max="100" step="1"/></label>
         <label class="row"><span>&nbsp;&nbsp;Counter ADX veto</span><input id="botSellCounterAdx" type="number" min="0" max="100" step="1"/></label>
+        <label class="row"><span>Min confidence</span><input id="botSellMinConf" type="number" min="0" max="1" step="0.05"/></label>
+        <label class="row"><span>Min trend align</span><input id="botSellMinAlign" type="number" min="0" max="1" step="0.05"/></label>
+        <label class="row"><span>Skip uncertain</span><input id="botSellSkipUncertain" type="checkbox"/></label>
       </div>
       <div class="settings-sep">Risk management</div>
       <div class="bot-block">
@@ -624,6 +630,9 @@ function loadTradingSettings(){
       byId('bot'+k+'CounterRsiLow').value=(b.counter_rsi_oversold!=null?b.counter_rsi_oversold:30);
       byId('bot'+k+'CounterRsiHigh').value=(b.counter_rsi_overbought!=null?b.counter_rsi_overbought:70);
       byId('bot'+k+'CounterAdx').value=(b.counter_adx_veto!=null?b.counter_adx_veto:20);
+      byId('bot'+k+'MinConf').value=(b.min_confidence!=null?b.min_confidence:0.5);
+      byId('bot'+k+'MinAlign').value=(b.min_trend_alignment!=null?b.min_trend_alignment:0.55);
+      byId('bot'+k+'SkipUncertain').checked=b.skip_uncertain_regime!==false;
     });
     const rp=s.risk_params||{};
     byId('riskPerTrade').value=(rp.risk_per_trade_pct!=null?rp.risk_per_trade_pct:0.25);
@@ -659,6 +668,9 @@ async function saveTradingSettings(){
       counter_rsi_oversold:Number(byId('bot'+k+'CounterRsiLow').value)||30,
       counter_rsi_overbought:Number(byId('bot'+k+'CounterRsiHigh').value)||70,
       counter_adx_veto:Number(byId('bot'+k+'CounterAdx').value)||20,
+      min_confidence:Number(byId('bot'+k+'MinConf').value),
+      min_trend_alignment:Number(byId('bot'+k+'MinAlign').value),
+      skip_uncertain_regime:byId('bot'+k+'SkipUncertain').checked,
     }])),
     account_login:byId('accountLogin').value?Number(byId('accountLogin').value):undefined,
     account_password:byId('accountPassword').value||undefined,

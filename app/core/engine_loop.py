@@ -551,6 +551,15 @@ class TradingLoop:
         elif decision == "rejected":
             thinking.append("The broker rejected the order.")
             waiting = "Waiting for the next valid setup."
+        elif decision == "low_confidence":
+            thinking.append("The best signal's confidence is below the required floor.")
+            waiting = "Waiting for a higher-confidence setup."
+        elif decision == "no_confluence":
+            thinking.append("Signal direction conflicts with the higher-timeframe trend.")
+            waiting = "Waiting for a setup aligned with the higher-timeframe trend."
+        elif decision == "uncertain_regime":
+            thinking.append("Market regime is indeterminate right now.")
+            waiting = "Waiting for a clearer regime (trending or ranging)."
         elif decision == "error":
             thinking.append("Recovered from an evaluation error; will retry next tick.")
             waiting = "Retrying on the next loop."
@@ -1115,6 +1124,16 @@ class TradingLoop:
             "intent": f"[{style}] regime {str(regime)}; selecting strategies...",
         }
 
+        # Guard: avoid trading an indeterminate market (unless explicitly counter).
+        skip_uncertain = bool(bot_cfg.get("skip_uncertain_regime", True))
+        regime_val = str(getattr(regime, "value", regime)).lower()
+        if skip_uncertain and regime_val == "uncertain" and mode != "counter":
+            self._state.planning["decision"] = "uncertain_regime"
+            self._state.planning["intent"] = (
+                f"[{style}] regime uncertain — waiting for a clearer market"
+            )
+            return
+
         enabled = set(self._registry.get_enabled().keys())
         if mode == "counter":
             enabled = enabled.intersection({"CounterTrendStrategy"})
@@ -1197,6 +1216,33 @@ class TradingLoop:
         signal_price = float(best_sig["price"])
         confidence = float(best_sig.get("confidence", 0.0))
         digits = int(getattr(spec, "digits", 2) or 2)
+
+        # --- Signal-quality gates (accuracy upgrade) ---
+        # Record the candidate so the dashboard can show why we did/didn't act.
+        self._state.planning["best_signal"] = {
+            "strategy": best_name,
+            "direction": str(direction),
+            "confidence": round(confidence, 3),
+        }
+        min_conf = float(bot_cfg.get("min_confidence", 0.5))
+        if confidence < min_conf:
+            self._state.planning["decision"] = "low_confidence"
+            self._state.planning["intent"] = (
+                f"[{style}] best {best_name} conf {confidence:.2f} "
+                f"< {min_conf:.2f} — skipped"
+            )
+            return
+        if mode != "counter":
+            min_align = float(bot_cfg.get("min_trend_alignment", 0.55))
+            dir_sign = 1 if direction == TradeDirection.BUY else -1
+            align = self._trend_alignment(self._state.timeframe_context or {}, dir_sign)
+            if align < min_align:
+                self._state.planning["decision"] = "no_confluence"
+                self._state.planning["intent"] = (
+                    f"[{style}] {str(direction).upper()} vs higher-TF trend "
+                    f"(align {align:.2f} < {min_align:.2f}) — skipped"
+                )
+                return
 
         # Volatility reference (price units) used for stops AND the smart entry.
         atr_value = self._compute_atr(candles) or (signal_price * 0.005)

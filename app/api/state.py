@@ -56,6 +56,9 @@ class EngineState:
                 "counter_rsi_oversold": 30.0,
                 "counter_rsi_overbought": 70.0,
                 "counter_adx_veto": 20.0,
+                "min_confidence": 0.5,
+                "min_trend_alignment": 0.55,
+                "skip_uncertain_regime": True,
             },
             "sell": {
                 "enabled": True,
@@ -78,6 +81,9 @@ class EngineState:
                 "counter_rsi_oversold": 30.0,
                 "counter_rsi_overbought": 70.0,
                 "counter_adx_veto": 20.0,
+                "min_confidence": 0.5,
+                "min_trend_alignment": 0.55,
+                "skip_uncertain_regime": True,
             },
         }
     )
@@ -308,6 +314,14 @@ class EngineState:
                     cv = value.get(f)
                     if isinstance(cv, (int, float)):
                         entry[f] = max(0.0, float(cv))
+                mc = value.get("min_confidence")
+                if isinstance(mc, (int, float)):
+                    entry["min_confidence"] = min(1.0, max(0.0, float(mc)))
+                ma = value.get("min_trend_alignment")
+                if isinstance(ma, (int, float)):
+                    entry["min_trend_alignment"] = min(1.0, max(0.0, float(ma)))
+                if "skip_uncertain_regime" in value:
+                    entry["skip_uncertain_regime"] = bool(value["skip_uncertain_regime"])
         if risk_params is not None:
             for key, value in risk_params.items():
                 if key in self.risk_params and isinstance(value, (int, float)):

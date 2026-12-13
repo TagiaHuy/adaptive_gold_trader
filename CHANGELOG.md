@@ -121,6 +121,13 @@ All notable changes to the Adaptive Gold Trader are documented here.
   line for every outcome (no signal, position limit, counter cooldown, risk
   rejection, wide spread, limit resting, filled, market closed). The dashboard
   "Trading Bots — live reasoning" card renders all of this per bot.
+- **Entry-quality gates (accuracy upgrade)**: three per-bot, configurable filters
+  applied before an order is placed — `min_confidence` (skip weak signals),
+  `min_trend_alignment` (require the signal to agree with the higher-timeframe
+  trend; skipped in counter mode), and `skip_uncertain_regime` (don't trade an
+  indeterminate market). New decisions `low_confidence` / `no_confluence` /
+  `uncertain_regime` each carry their own "waiting for" reasoning, and the
+  thresholds are editable per bot in Settings.
 
 - **Per-style trading bots**: each trading style (scalping / intraday / swing)
   is now its own bot that can be enabled/disabled independently. Added
