@@ -52,6 +52,10 @@ class EngineState:
                 "strategy_mode": "adaptive",
                 "counter_max_consecutive_losses": 3,
                 "counter_cooldown_seconds": 3600,
+                "counter_z_score": 2.0,
+                "counter_rsi_oversold": 30.0,
+                "counter_rsi_overbought": 70.0,
+                "counter_adx_veto": 20.0,
             },
             "sell": {
                 "enabled": True,
@@ -70,6 +74,10 @@ class EngineState:
                 "strategy_mode": "adaptive",
                 "counter_max_consecutive_losses": 3,
                 "counter_cooldown_seconds": 3600,
+                "counter_z_score": 2.0,
+                "counter_rsi_oversold": 30.0,
+                "counter_rsi_overbought": 70.0,
+                "counter_adx_veto": 20.0,
             },
         }
     )
@@ -296,6 +304,10 @@ class EngineState:
                 cc = value.get("counter_cooldown_seconds")
                 if isinstance(cc, (int, float)):
                     entry["counter_cooldown_seconds"] = max(0.0, float(cc))
+                for f in ("counter_z_score", "counter_rsi_oversold", "counter_rsi_overbought", "counter_adx_veto"):
+                    cv = value.get(f)
+                    if isinstance(cv, (int, float)):
+                        entry[f] = max(0.0, float(cv))
         if risk_params is not None:
             for key, value in risk_params.items():
                 if key in self.risk_params and isinstance(value, (int, float)):

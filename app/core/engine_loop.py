@@ -31,6 +31,7 @@ from app.execution.types import FillingMode, OrderRequest
 from app.market.gold_data_provider import GoldDataProvider
 from app.risk.risk_manager import RiskManager
 from app.risk.adaptive import AdaptiveStopPlanner, VolatilityRegime
+from app.strategies.counter_trend import CounterTrendStrategy
 from app.strategies.strategy_registry import StrategyRegistry
 
 _LOG = logging.getLogger("adaptive_gold_trader")
@@ -452,6 +453,16 @@ class TradingLoop:
             return mapping.get(int(order_type), "pending")
         except (TypeError, ValueError):
             return "pending"
+
+    @staticmethod
+    def _counter_strategy_config(bot_cfg: dict[str, Any]) -> dict[str, Any]:
+        """Build a CounterTrendStrategy config from a bot's tunable params."""
+        return {
+            "z_score_threshold": float(bot_cfg.get("counter_z_score", 2.0)),
+            "rsi_oversold": float(bot_cfg.get("counter_rsi_oversold", 30.0)),
+            "rsi_overbought": float(bot_cfg.get("counter_rsi_overbought", 70.0)),
+            "adx_veto": float(bot_cfg.get("counter_adx_veto", 20.0)),
+        }
 
     def _maintain_pending_orders(self, tick: Any) -> None:
         """Track pending limit orders and auto-cancel stale (unfilled) ones.
@@ -1007,8 +1018,12 @@ class TradingLoop:
 
         latest_candle = candles[-1]
         signals: dict[str, dict[str, Any]] = {}
+        counter_cfg = self._counter_strategy_config(bot_cfg)
         for name in selected:
             strategy = self._registry.get(name)
+            if name == "CounterTrendStrategy":
+                # Per-bot configured instance so counter params are tunable.
+                strategy = CounterTrendStrategy(config=counter_cfg)
             if strategy is None or not strategy.enabled:
                 continue
             try:

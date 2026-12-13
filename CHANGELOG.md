@@ -88,7 +88,10 @@ All notable changes to the Adaptive Gold Trader are documented here.
   moving market). The engine's adaptive SL/TP then gives it a tight,
   structure-based stop and a mean-facing target. A per-bot **kill-switch** pauses
   counter mode for a cooldown after N consecutive losses
-  (`counter_max_consecutive_losses`, `counter_cooldown_seconds`).
+  (`counter_max_consecutive_losses`, `counter_cooldown_seconds`). The setup
+  parameters (`counter_z_score`, `counter_rsi_oversold`/`_overbought`,
+  `counter_adx_veto`) are tunable per bot in Settings and feed a per-bot
+  `CounterTrendStrategy` instance at signal time.
 
 - **Per-style trading bots**: each trading style (scalping / intraday / swing)
   is now its own bot that can be enabled/disabled independently. Added

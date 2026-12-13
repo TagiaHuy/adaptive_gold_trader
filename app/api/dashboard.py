@@ -244,6 +244,10 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
         <label class="row"><span>Strategy mode</span><select id="botBuyMode"><option value="adaptive">adaptive</option><option value="trend">trend</option><option value="counter">counter</option></select></label>
         <label class="row"><span>&nbsp;&nbsp;Counter max losses</span><input id="botBuyCounterMaxLoss" type="number" min="1" step="1"/></label>
         <label class="row"><span>&nbsp;&nbsp;Counter cooldown (s)</span><input id="botBuyCounterCooldown" type="number" min="0" step="60"/></label>
+        <label class="row"><span>&nbsp;&nbsp;Counter z-score</span><input id="botBuyCounterZ" type="number" min="0" step="0.1"/></label>
+        <label class="row"><span>&nbsp;&nbsp;Counter RSI oversold</span><input id="botBuyCounterRsiLow" type="number" min="0" max="100" step="1"/></label>
+        <label class="row"><span>&nbsp;&nbsp;Counter RSI overbought</span><input id="botBuyCounterRsiHigh" type="number" min="0" max="100" step="1"/></label>
+        <label class="row"><span>&nbsp;&nbsp;Counter ADX veto</span><input id="botBuyCounterAdx" type="number" min="0" max="100" step="1"/></label>
       </div>
       <div class="bot-block">
         <div class="bot-title">Sell bot <small>short only</small></div>
@@ -263,6 +267,10 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
         <label class="row"><span>Strategy mode</span><select id="botSellMode"><option value="adaptive">adaptive</option><option value="trend">trend</option><option value="counter">counter</option></select></label>
         <label class="row"><span>&nbsp;&nbsp;Counter max losses</span><input id="botSellCounterMaxLoss" type="number" min="1" step="1"/></label>
         <label class="row"><span>&nbsp;&nbsp;Counter cooldown (s)</span><input id="botSellCounterCooldown" type="number" min="0" step="60"/></label>
+        <label class="row"><span>&nbsp;&nbsp;Counter z-score</span><input id="botSellCounterZ" type="number" min="0" step="0.1"/></label>
+        <label class="row"><span>&nbsp;&nbsp;Counter RSI oversold</span><input id="botSellCounterRsiLow" type="number" min="0" max="100" step="1"/></label>
+        <label class="row"><span>&nbsp;&nbsp;Counter RSI overbought</span><input id="botSellCounterRsiHigh" type="number" min="0" max="100" step="1"/></label>
+        <label class="row"><span>&nbsp;&nbsp;Counter ADX veto</span><input id="botSellCounterAdx" type="number" min="0" max="100" step="1"/></label>
       </div>
       <div class="settings-sep">Risk management</div>
       <div class="bot-block">
@@ -593,6 +601,10 @@ function loadTradingSettings(){
       byId('bot'+k+'Mode').value=b.strategy_mode||'adaptive';
       byId('bot'+k+'CounterMaxLoss').value=(b.counter_max_consecutive_losses!=null?b.counter_max_consecutive_losses:3);
       byId('bot'+k+'CounterCooldown').value=(b.counter_cooldown_seconds!=null?b.counter_cooldown_seconds:3600);
+      byId('bot'+k+'CounterZ').value=(b.counter_z_score!=null?b.counter_z_score:2.0);
+      byId('bot'+k+'CounterRsiLow').value=(b.counter_rsi_oversold!=null?b.counter_rsi_oversold:30);
+      byId('bot'+k+'CounterRsiHigh').value=(b.counter_rsi_overbought!=null?b.counter_rsi_overbought:70);
+      byId('bot'+k+'CounterAdx').value=(b.counter_adx_veto!=null?b.counter_adx_veto:20);
     });
     const rp=s.risk_params||{};
     byId('riskPerTrade').value=(rp.risk_per_trade_pct!=null?rp.risk_per_trade_pct:0.25);
@@ -624,6 +636,10 @@ async function saveTradingSettings(){
       strategy_mode:byId('bot'+k+'Mode').value,
       counter_max_consecutive_losses:Number(byId('bot'+k+'CounterMaxLoss').value)||3,
       counter_cooldown_seconds:Number(byId('bot'+k+'CounterCooldown').value)||3600,
+      counter_z_score:Number(byId('bot'+k+'CounterZ').value)||2,
+      counter_rsi_oversold:Number(byId('bot'+k+'CounterRsiLow').value)||30,
+      counter_rsi_overbought:Number(byId('bot'+k+'CounterRsiHigh').value)||70,
+      counter_adx_veto:Number(byId('bot'+k+'CounterAdx').value)||20,
     }])),
     account_login:byId('accountLogin').value?Number(byId('accountLogin').value):undefined,
     account_password:byId('accountPassword').value||undefined,
