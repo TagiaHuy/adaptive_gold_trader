@@ -24,12 +24,14 @@ class EngineState:
     emergency_reason: str | None = None
     started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     symbol: str = ""
+    symbols: list[str] = field(default_factory=list)
     account: dict[str, Any] = field(default_factory=dict)
     account_login: int = 5060242394
     account_password: str = ""
     account_server: str = "MetaQuotes-Demo"
     account_path: str = ""
     market: dict[str, Any] = field(default_factory=dict)
+    markets: dict[str, dict[str, Any]] = field(default_factory=dict)
     strategy: dict[str, Any] = field(default_factory=dict)
     risk: dict[str, Any] = field(default_factory=dict)
     planning: dict[str, Any] = field(default_factory=dict)
@@ -108,6 +110,7 @@ class EngineState:
     trade_history: list[dict[str, Any]] = field(default_factory=list)
     discrepancies: dict[str, list[str]] = field(default_factory=dict)
     timeframe_context: dict[str, Any] = field(default_factory=dict)
+    timeframe_contexts: dict[str, dict[str, Any]] = field(default_factory=dict)
     equity_series: list[dict[str, Any]] = field(default_factory=list)
     execution_history: list[dict[str, Any]] = field(default_factory=list)
     system_logs: list[dict[str, Any]] = field(default_factory=list)
@@ -182,6 +185,7 @@ class EngineState:
         """Return the current trading-style settings."""
         return {
             "symbol": self.symbol,
+            "symbols": list(self.symbols),
             "bots": {k: dict(v) for k, v in self.bots.items()},
             "risk_params": dict(self.risk_params),
             "account_login": self.account_login,
@@ -190,21 +194,30 @@ class EngineState:
         }
 
     def bots_status(self) -> list[dict[str, Any]]:
-        """Return per-bot configuration plus latest planning for the dashboard."""
+        """Return per-(symbol, bot) configuration and latest planning."""
+        symbols = [s for s in (self.symbols or []) if s] or (
+            [self.symbol] if self.symbol else []
+        )
         result: list[dict[str, Any]] = []
-        for style, cfg in self.bots.items():
-            result.append(
-                {
-                    "style": style,
-                    "symbol": self.symbol,
-                    "enabled": bool(cfg.get("enabled", False)),
-                    "max_orders": int(cfg.get("max_orders", 2)),
-                    "confidence_mechanism": cfg.get("confidence_mechanism", "balanced"),
-                    "forecast_mechanism": cfg.get("forecast_mechanism", "balanced"),
-                    "auto_optimize_mechanisms": bool(cfg.get("auto_optimize_mechanisms", True)),
-                    "planning": dict(self.bot_planning.get(style, {})),
-                }
-            )
+        for sym in symbols:
+            for style, cfg in self.bots.items():
+                plan = (
+                    self.bot_planning.get(f"{sym}:{style}")
+                    or self.bot_planning.get(style)
+                    or {}
+                )
+                result.append(
+                    {
+                        "style": style,
+                        "symbol": sym,
+                        "enabled": bool(cfg.get("enabled", False)),
+                        "max_orders": int(cfg.get("max_orders", 2)),
+                        "confidence_mechanism": cfg.get("confidence_mechanism", "balanced"),
+                        "forecast_mechanism": cfg.get("forecast_mechanism", "balanced"),
+                        "auto_optimize_mechanisms": bool(cfg.get("auto_optimize_mechanisms", True)),
+                        "planning": dict(plan),
+                    }
+                )
         return result
 
     def load_settings(self) -> None:
@@ -218,6 +231,8 @@ class EngineState:
             return
         if data.get("symbol"):
             self.symbol = str(data.get("symbol")).strip()
+        if isinstance(data.get("symbols"), list):
+            self.symbols = [str(s).strip() for s in data["symbols"] if str(s).strip()]
         if isinstance(data.get("bots"), dict):
             for key, value in data["bots"].items():
                 if isinstance(value, dict) and str(key) in self.bots:
@@ -242,6 +257,7 @@ class EngineState:
         """Persist trading settings to disk (best-effort)."""
         payload = {
             "symbol": self.symbol,
+            "symbols": list(self.symbols),
             "bots": {k: dict(v) for k, v in self.bots.items()},
             "risk_params": dict(self.risk_params),
             "account_login": self.account_login,
@@ -261,6 +277,7 @@ class EngineState:
     def update_trading_settings(
         self,
         symbol: str | None = None,
+        symbols: list[str] | None = None,
         bots: dict[str, dict[str, Any]] | None = None,
         risk_params: dict[str, Any] | None = None,
         account_login: int | None = None,
@@ -273,6 +290,15 @@ class EngineState:
             cleaned = str(symbol).strip()
             if cleaned:
                 self.symbol = cleaned
+        if symbols is not None:
+            cleaned_list: list[str] = []
+            seen: set[str] = set()
+            for s in symbols:
+                t = str(s).strip()
+                if t and t not in seen:
+                    seen.add(t)
+                    cleaned_list.append(t)
+            self.symbols = cleaned_list[:10]
         if bots is not None:
             for key, value in bots.items():
                 if str(key) not in self.bots or not isinstance(value, dict):

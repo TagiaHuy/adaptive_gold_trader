@@ -128,6 +128,10 @@ class TradingLoop:
         resolved = symbol or state.symbol or os.getenv("MARKET_SYMBOL") or _SYMBOL
         self._symbol = str(resolved).strip()
         self._state.symbol = self._symbol
+        # Multi-symbol universe (falls back to the primary symbol).
+        self._symbols: list[str] = []
+        self._ticks: dict[str, Any] = {}
+        self._pending_by_symbol: dict[str, list[dict[str, Any]]] = {}
 
         self._data_provider = GoldDataProvider(symbol=self._symbol, timeframe=timeframe)
         self._registry = StrategyRegistry()
@@ -242,37 +246,64 @@ class TradingLoop:
             }
             self._state.add_equity_point(equity)
 
-        broker_positions = self._broker.get_positions(self._symbol)
-        # Record any positions that closed since the last tick (before pruning).
-        self._detect_closed_trades(broker_positions)
+        # Per-symbol ticks, markets and positions (aggregate across the universe).
         positions_out: list[dict[str, Any]] = []
-        for p in broker_positions:
-            entry = {
-                "ticket": str(p.get("ticket", "")),
-                "symbol": p.get("symbol", self._symbol),
-                "type": p.get("type", ""),
-                "volume": float(p.get("volume", 0.0)),
-                "price_open": float(p.get("price_open", 0.0)),
-                "sl": float(p.get("sl", 0.0)) if p.get("sl") else None,
-                "tp": float(p.get("tp", 0.0)) if p.get("tp") else None,
-                "profit": float(p.get("profit", 0.0)),
-            }
-            cf = self._trade_confidence.get(int(p.get("ticket", 0)))
-            if cf is not None:
-                entry["confidence"] = float(cf.get("current_confidence", 0.5))
-                entry["entry_confidence"] = float(cf.get("entry_confidence", 0.5))
-                entry["confidence_decision"] = cf.get("decision", "holding")
-                entry["mgmt_action"] = cf.get("mgmt_action")
-                entry["mgmt_reason"] = cf.get("mgmt_reason")
-            pred = self._trade_prediction.get(int(p.get("ticket", 0)))
-            if pred is not None:
-                entry["forecast_direction"] = pred.get("direction", "flat")
-                entry["forecast_probability"] = float(pred.get("probability", 0.0))
-            positions_out.append(entry)
+        markets: dict[str, dict[str, Any]] = {}
+        self._ticks = {}
+        for sym in self._symbols:
+            self._symbol = sym
+            try:
+                tick = self._broker.get_tick(sym)
+            except Exception:
+                tick = None
+            if tick is not None:
+                self._ticks[sym] = tick
+                markets[sym] = {
+                    "symbol": sym,
+                    "bid": tick.bid,
+                    "ask": tick.ask,
+                    "spread": round(tick.spread, 5),
+                    "timestamp": tick.timestamp.isoformat(),
+                    "session": "closed" if self._market_is_closed() else "open",
+                }
+            try:
+                broker_positions = self._broker.get_positions(sym)
+            except Exception:
+                broker_positions = []
+            # Record any positions that closed since the last tick (before pruning).
+            self._detect_closed_trades(broker_positions)
+            for p in broker_positions:
+                entry = {
+                    "ticket": str(p.get("ticket", "")),
+                    "symbol": p.get("symbol", sym),
+                    "type": p.get("type", ""),
+                    "volume": float(p.get("volume", 0.0)),
+                    "price_open": float(p.get("price_open", 0.0)),
+                    "sl": float(p.get("sl", 0.0)) if p.get("sl") else None,
+                    "tp": float(p.get("tp", 0.0)) if p.get("tp") else None,
+                    "profit": float(p.get("profit", 0.0)),
+                }
+                cf = self._trade_confidence.get(int(p.get("ticket", 0)))
+                if cf is not None:
+                    entry["confidence"] = float(cf.get("current_confidence", 0.5))
+                    entry["entry_confidence"] = float(cf.get("entry_confidence", 0.5))
+                    entry["confidence_decision"] = cf.get("decision", "holding")
+                    entry["mgmt_action"] = cf.get("mgmt_action")
+                    entry["mgmt_reason"] = cf.get("mgmt_reason")
+                pred = self._trade_prediction.get(int(p.get("ticket", 0)))
+                if pred is not None:
+                    entry["forecast_direction"] = pred.get("direction", "flat")
+                    entry["forecast_probability"] = float(pred.get("probability", 0.0))
+                positions_out.append(entry)
+        self._state.markets = markets
+        self._state.market = markets.get(self._state.symbol) or (
+            next(iter(markets.values())) if markets else {}
+        )
         self._state.positions = positions_out
+        self._symbol = self._state.symbol
 
-    def _refresh_timeframe_context(self) -> None:
-        """Compute a simple multi-timeframe trend summary from MT5."""
+    def _compute_timeframe_context(self) -> dict[str, Any]:
+        """Compute a simple multi-timeframe trend summary for self._symbol."""
         mt5 = __import__("MetaTrader5")
         tf_map = {
             "M1": mt5.TIMEFRAME_M1,
@@ -303,28 +334,62 @@ class TradingLoop:
                 trend = "down"
             else:
                 trend = "flat"
-            change_pct = (
-                (last_close - ref_close) / ref_close * 100.0 if ref_close else 0.0
-            )
+            change_pct = ((last_close - ref_close) / ref_close * 100.0) if ref_close else 0.0
             context[tf] = {
                 "close": round(last_close, 2),
                 "trend": trend,
                 "change_pct": round(change_pct, 3),
             }
-        self._state.set_timeframe_context(context)
+        return context
 
-    def _sync_symbol(self) -> None:
-        """Sync the trading symbol from state and rebuild symbol-dependent helpers."""
-        new_symbol = str(self._state.symbol).strip()
-        if not new_symbol or new_symbol == self._symbol:
-            return
-        self._symbol = new_symbol
-        self._market_closed_until = 0.0
-        self._data_provider = GoldDataProvider(symbol=new_symbol, timeframe=self._timeframe)
-        self._builder = OrderBuilder(
-            symbol=new_symbol, deviation_points=10, filling_mode=FillingMode.IOC
-        )
-        self._state.add_log("info", f"market changed to {new_symbol}")
+    def _refresh_timeframe_contexts(self) -> None:
+        """Compute the multi-timeframe summary for every symbol in the universe."""
+        contexts: dict[str, dict[str, Any]] = {}
+        primary = self._state.symbol
+        for sym in self._symbols:
+            self._symbol = sym
+            try:
+                contexts[sym] = self._compute_timeframe_context()
+            except Exception:
+                contexts[sym] = {}
+        self._state.timeframe_contexts = contexts
+        self._state.timeframe_context = contexts.get(primary, {})
+        self._symbol = primary
+
+    def _sync_universe(self) -> None:
+        """Resolve the symbol universe (state.symbols) + the primary symbol.
+
+        The bot trades every symbol in the list each tick. If the list is empty
+        it falls back to the single ``state.symbol`` (backwards compatible).
+        """
+        raw = [str(s).strip() for s in (self._state.symbols or []) if str(s).strip()]
+        primary = str(self._state.symbol or "").strip()
+        if primary and primary not in raw:
+            raw = [primary] + raw
+        if not raw:
+            raw = [primary or self._symbol]
+        seen: set[str] = set()
+        symbols: list[str] = []
+        for s in raw:
+            if s not in seen:
+                seen.add(s)
+                symbols.append(s)
+        symbols = symbols[:10]  # keep the per-tick workload bounded
+        self._symbols = symbols
+        if not primary:
+            primary = symbols[0]
+            self._state.symbol = primary
+        self._state.symbols = list(symbols)
+        if primary != self._symbol:
+            self._symbol = primary
+            self._market_closed_until = 0.0
+            self._data_provider = GoldDataProvider(symbol=primary, timeframe=self._timeframe)
+            self._builder = OrderBuilder(
+                symbol=primary, deviation_points=10, filling_mode=FillingMode.IOC
+            )
+            self._state.add_log("info", f"market changed to {primary}")
+        else:
+            self._symbol = primary
 
     def _sync_account(self) -> None:
         """Switch the MT5 account if the credentials in state have changed."""
@@ -362,29 +427,55 @@ class TradingLoop:
             self._state.account_server = cur_server
 
     def _tick(self) -> None:
-        """Single iteration of the trading loop."""
-        self._sync_symbol()
+        """Single iteration of the trading loop (multi-symbol)."""
+        self._sync_universe()
         self._sync_account()
-        tick = self._broker.get_tick(self._symbol)
-        if tick is None:
+        if not self._symbols:
             return
-        self._state.market = {
-            "symbol": self._symbol,
-            "bid": tick.bid,
-            "ask": tick.ask,
-            "spread": round(tick.spread, 5),
-            "timestamp": tick.timestamp.isoformat(),
-            "session": "closed" if self._market_is_closed() else "open",
-        }
-        self._refresh_state()
-        self._refresh_timeframe_context()
-        self._manage_positions(tick)
-        self._monitor_confidence(tick)
-        self._maintain_pending_orders(tick)
-        self._evaluate_bots(tick)
-        self._state.market["session"] = (
-            "closed" if self._market_is_closed() else "open"
+        self._refresh_state()               # ticks + markets + aggregated positions
+        self._refresh_timeframe_contexts()  # per-symbol trend context
+        primary = self._state.symbol or self._symbols[0]
+
+        # Manage open positions / confidence / pending orders for every symbol.
+        pending_all: list[dict[str, Any]] = []
+        for sym in self._symbols:
+            tick = self._ticks.get(sym)
+            if tick is None:
+                continue
+            self._symbol = sym
+            self._manage_positions(tick)
+            self._monitor_confidence(tick)
+            self._maintain_pending_orders(tick)
+            pending_all.extend(self._pending_by_symbol.get(sym, []))
+        self._state.pending_orders = pending_all
+
+        # Evaluate the direction bots for every symbol (per-symbol order builder
+        # + data provider so orders/specs target the correct instrument).
+        for sym in self._symbols:
+            tick = self._ticks.get(sym)
+            if tick is None:
+                continue
+            self._symbol = sym
+            self._builder = OrderBuilder(
+                symbol=sym, deviation_points=10, filling_mode=FillingMode.IOC
+            )
+            self._data_provider = GoldDataProvider(symbol=sym, timeframe=self._timeframe)
+            try:
+                self._evaluate_bots(tick)
+            except Exception as exc:
+                _LOG.warning("bot eval failed on %s: %s", sym, exc)
+                self._state.add_log("error", f"[{sym}] bot eval failed: {exc}")
+
+        # Restore the primary symbol for the legacy single-symbol cards.
+        self._symbol = primary
+        self._builder = OrderBuilder(
+            symbol=primary, deviation_points=10, filling_mode=FillingMode.IOC
         )
+        self._data_provider = GoldDataProvider(symbol=primary, timeframe=self._timeframe)
+        if self._state.market:
+            self._state.market["session"] = (
+                "closed" if self._market_is_closed() else "open"
+            )
 
     def _evaluate_bots(self, tick: Any) -> None:
         """Evaluate every enabled style bot on its own timeframes.
@@ -426,19 +517,21 @@ class TradingLoop:
                 _LOG.warning("style bot %s failed: %s", style, exc)
                 err_plan = {
                     "style": style,
+                    "symbol": self._symbol,
                     "decision": "error",
                     "intent": "[%s] error: %s" % (style, exc),
                 }
                 self._enrich_plan(style, err_plan)
-                self._state.bot_planning[style] = err_plan
+                self._state.bot_planning[f"{self._symbol}:{style}"] = err_plan
                 continue
-            # Snapshot this bot's latest planning into its dedicated slot and
-            # mirror the last bot into the legacy summary (strategy) fields.
+            # Snapshot this bot's latest planning into its per-(symbol, style) slot.
             plan = dict(self._state.planning)
+            plan["symbol"] = self._symbol
             self._enrich_plan(style, plan)
-            self._state.bot_planning[style] = plan
+            self._state.bot_planning[f"{self._symbol}:{style}"] = plan
             self._state.strategy = {
                 "style": style,
+                "symbol": self._symbol,
                 "regime": plan.get("regime", ""),
                 "regime_confidence": plan.get("regime_confidence", 0.0),
                 "selected_strategies": plan.get("selected_strategies", []),
@@ -465,8 +558,8 @@ class TradingLoop:
         side = "BUY" if _BOT_DIRECTION.get(style) == TradeDirection.BUY else "SELL"
         decision = str(plan.get("decision", "") or "waiting_for_signal")
         intent = str(plan.get("intent", "") or "")
-        market = self._state.market or {}
-        tf_ctx = self._state.timeframe_context or {}
+        market = (self._state.markets or {}).get(self._symbol) or self._state.market or {}
+        tf_ctx = (self._state.timeframe_contexts or {}).get(self._symbol) or self._state.timeframe_context or {}
 
         ups = downs = 0
         for tf in ("M5", "H1", "H4"):
@@ -667,7 +760,7 @@ class TradingLoop:
                 "timeout_seconds": int(timeout),
                 "auto_cancel": cancel_stale,
             })
-        self._state.pending_orders = snapshot
+        self._pending_by_symbol[self._symbol] = snapshot
 
     def modify_pending_order(
         self,

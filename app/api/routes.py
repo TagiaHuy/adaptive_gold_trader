@@ -73,6 +73,10 @@ def build_app(
     def get_market(_: None = Depends(require_read)) -> dict[str, Any]:
         return state.market
 
+    @app.get("/api/markets")
+    def get_markets(_: None = Depends(require_read)) -> dict[str, Any]:
+        return state.markets
+
     @app.get("/api/symbols")
     def get_symbols(_: None = Depends(require_read)) -> list[dict[str, Any]]:
         """List tradable symbols currently visible on the MT5 terminal."""
@@ -124,6 +128,7 @@ def build_app(
     ) -> dict[str, Any]:
         state.update_trading_settings(
             symbol=body.get("symbol"),
+            symbols=body.get("symbols"),
             bots=body.get("bots"),
             risk_params=body.get("risk_params"),
             account_login=body.get("account_login"),

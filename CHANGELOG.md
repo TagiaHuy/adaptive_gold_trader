@@ -145,6 +145,16 @@ All notable changes to the Adaptive Gold Trader are documented here.
   crosses price. The chosen action + rationale (e.g. `trail` — "trend with 1.00
   | forecast +0.80 | vol high | 2.00R | conf 0.70") appears in a new **Manage**
   column on Open Positions. Requires the bot's `trade_management_enabled`.
+- **Multi-symbol trading**: the bot now trades a configurable *universe* of
+  symbols at the same time (`symbols` in settings; edited via the "Trading
+  symbols" field, comma-separated). Each tick it iterates every symbol —
+  fetching ticks, positions, pending orders and multi-timeframe context per
+  instrument, and evaluating both direction bots per symbol (orders/SL/TP built
+  with each symbol's own spec/order-builder). Positions and pending orders are
+  aggregated for the dashboard, a new **Markets (multi-symbol)** card lists
+  bid/ask/spread/session per symbol, and the "Trading Bots" card shows one row
+  per (symbol, bot). `GET /api/markets` exposes the live per-symbol quotes.
+  Single-symbol setups remain unchanged (universe defaults to the primary symbol).
 
 - **Per-style trading bots**: each trading style (scalping / intraday / swing)
   is now its own bot that can be enabled/disabled independently. Added

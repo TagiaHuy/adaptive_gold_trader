@@ -184,6 +184,7 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
   <section class="card" data-card="status"><div class="card-head"><h2>Status</h2></div><div class="card-body" id="status">&ndash;</div></section>
   <section class="card" data-card="account"><div class="card-head"><h2>Account</h2></div><div class="card-body" id="account">&ndash;</div></section>
   <section class="card" data-card="market"><div class="card-head"><h2>Market</h2></div><div class="card-body" id="market">&ndash;</div></section>
+  <section class="card wide" data-card="markets"><div class="card-head"><h2>Markets (multi-symbol)</h2></div><div class="card-body"><table><thead><tr><th>Symbol</th><th>Bid</th><th>Ask</th><th>Spread</th><th>Session</th></tr></thead><tbody id="marketsBody"></tbody></table></div></section>
   <section class="card" data-card="strategy"><div class="card-head"><h2>Strategy</h2></div><div class="card-body" id="strategy">&ndash;</div></section>
   <section class="card wide" data-card="bots"><div class="card-head"><h2>Trading Bots &mdash; live reasoning</h2></div><div class="card-body" id="botsBody"></div></section>
   <section class="card wide" data-card="weights"><div class="card-head"><h2>Strategy Optimization</h2></div><div class="card-body"><table><thead><tr><th>Bot</th><th>Strategy</th><th>Trades</th><th>Win %</th><th>Profit Factor</th><th>Expectancy</th><th>Weight</th></tr></thead><tbody id="weightsBody"></tbody></table></div></section>
@@ -225,6 +226,7 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
       </label>
       <label class="row"><span>Theme</span><select id="themeSelect"><option value="dark">Dark</option><option value="light">Light</option></select></label>
       <label class="row"><span>Refresh interval</span><select id="intervalSelect"><option value="2">2 seconds</option><option value="5">5 seconds</option><option value="10">10 seconds</option><option value="30">30 seconds</option></select></label>
+      <label class="row"><span>Trading symbols</span><input id="symbolsInput" type="text" placeholder="e.g. BTCUSD, XAUUSD, ETHUSD" autocomplete="off"/></label>
       <div class="settings-sep">Trading bots</div>
       <div class="bot-block">
         <div class="bot-title">Buy bot <small>long only</small></div>
@@ -359,6 +361,13 @@ function renderAccount(a){
     ['Free margin',n2(a.free_margin)],['Used margin',n2(a.margin)],
     ['Currency',esc(a.currency)],['Server',esc(a.server)],
   ]);
+}
+function renderMarkets(mk){
+  const rows=Object.keys(mk||{}).map(sym=>{const m=mk[sym]||{};
+    const ses=(m.session==='closed')?pill('CLOSED','red'):pill('OPEN','green');
+    return '<tr><td>'+esc(sym)+'</td><td>'+n2(m.bid)+'</td><td>'+n2(m.ask)+'</td><td>'+n4(m.spread)+'</td><td>'+ses+'</td></tr>';
+  }).join('');
+  byId('marketsBody').innerHTML=rows||'<tr><td colspan="5" class="muted">no markets</td></tr>';
 }
 function renderMarket(m){
   if(!m||!m.bid){byId('market').innerHTML='<span class="muted">–</span>';return;}
@@ -605,6 +614,7 @@ function saveAccountProfile(p){
 function loadTradingSettings(){
   get('/api/settings').then(s=>{
     byId('symbolInput').value=s.symbol||'XAUUSD';
+    byId('symbolsInput').value=(Array.isArray(s.symbols)?s.symbols.join(', '):'');
     byId('accountLogin').value=s.account_login||'';
     byId('accountServer').value=s.account_server||'';
     byId('accountPath').value=s.account_path||'';
@@ -650,6 +660,7 @@ function loadTradingSettings(){
 async function saveTradingSettings(){
   const body={
     symbol:byId('symbolInput').value,
+    symbols:byId('symbolsInput').value.split(',').map(x=>x.trim()).filter(Boolean),
     bots:Object.fromEntries(['Buy','Sell'].map(k=>[k.toLowerCase(),{
       enabled:byId('bot'+k+'Enabled').checked,
       max_orders:Number(byId('bot'+k+'Max').value)||0,
@@ -702,13 +713,13 @@ async function refresh(){
   try{
     const [s,a,m,st,rk,mo,rc,po,hi,bs]=await Promise.all(
       ['/api/status','/api/account','/api/market','/api/strategy','/api/risk','/api/monitoring','/api/reconciliation','/api/positions','/api/trade-history','/api/bots'].map(get));
-    const [pl,eq,tf,ex,lg,wts,mch,pnd]=await Promise.all(
-      ['/api/planning','/api/equity','/api/timeframe-context','/api/execution-history','/api/logs','/api/strategy-weights','/api/mechanisms','/api/pending-orders'].map(get));
+    const [pl,eq,tf,ex,lg,wts,mch,pnd,mkts]=await Promise.all(
+      ['/api/planning','/api/equity','/api/timeframe-context','/api/execution-history','/api/logs','/api/strategy-weights','/api/mechanisms','/api/pending-orders','/api/markets'].map(get));
     renderStatus(s);renderAccount(a);renderMarket(m);renderStrategy(st);renderRisk(rk);
     renderMonitoring(mo);renderRecon(rc);renderPositions(po);renderHistory(hi);renderPlanning(pl);renderBots(bs);
     byId('equityChart').innerHTML=chart(eq.series.map(p=>p.equity),'#2fd68f');
     byId('ddChart').innerHTML=chart(eq.drawdown.map(p=>p.drawdown),'#ff6b6b');
-    renderTimeframes(tf);renderExec(ex);renderLogs(lg);renderWeights(wts);renderMechanisms(mch);renderPending(pnd);
+    renderTimeframes(tf);renderExec(ex);renderLogs(lg);renderWeights(wts);renderMechanisms(mch);renderPending(pnd);renderMarkets(mkts);
     setConn('ok','live · '+new Date().toLocaleTimeString());
     byId('updated').textContent='updated '+new Date().toLocaleTimeString();
   }catch(e){setConn('err','error '+e.message);}
