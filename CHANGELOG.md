@@ -134,6 +134,17 @@ All notable changes to the Adaptive Gold Trader are documented here.
   indeterminate market). New decisions `low_confidence` / `no_confluence` /
   `uncertain_regime` each carry their own "waiting for" reasoning, and the
   thresholds are editable per bot in Settings.
+- **State-aware profit protection**: open positions are managed by a decision
+  engine that reads the live market state — multi-timeframe trend alignment,
+  price forecast, ATR-percentile volatility regime, current confidence,
+  R-multiple and nearest support/resistance — and chooses the best SL/TP
+  adjustment: hold, breakeven, volatility-scaled ATR trail, **lock profit** when
+  momentum/forecast turns adverse or confidence drops, and **extend or tighten
+  the take-profit** toward the nearest structural level (extend with the trend,
+  pull in as it fades). The stop still only ratchets and the target never
+  crosses price. The chosen action + rationale (e.g. `trail` — "trend with 1.00
+  | forecast +0.80 | vol high | 2.00R | conf 0.70") appears in a new **Manage**
+  column on Open Positions. Requires the bot's `trade_management_enabled`.
 
 - **Per-style trading bots**: each trading style (scalping / intraday / swing)
   is now its own bot that can be enabled/disabled independently. Added

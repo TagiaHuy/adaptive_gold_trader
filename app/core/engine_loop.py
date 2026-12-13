@@ -30,8 +30,14 @@ from app.execution.position_manager import PositionManager
 from app.execution.types import FillingMode, OrderRequest
 from app.market.gold_data_provider import GoldDataProvider
 from app.risk.risk_manager import RiskManager
-from app.risk.adaptive import AdaptiveStopPlanner, VolatilityRegime
+from app.risk.adaptive import (
+    AdaptiveStopPlanner,
+    VolatilityRegime,
+    atr_and_percentile,
+    classify_volatility,
+)
 from app.strategies.counter_trend import CounterTrendStrategy
+from app.analysis.market_structure_analyzer import MarketStructureAnalyzer
 from app.strategies.strategy_registry import StrategyRegistry
 
 _LOG = logging.getLogger("adaptive_gold_trader")
@@ -256,6 +262,8 @@ class TradingLoop:
                 entry["confidence"] = float(cf.get("current_confidence", 0.5))
                 entry["entry_confidence"] = float(cf.get("entry_confidence", 0.5))
                 entry["confidence_decision"] = cf.get("decision", "holding")
+                entry["mgmt_action"] = cf.get("mgmt_action")
+                entry["mgmt_reason"] = cf.get("mgmt_reason")
             pred = self._trade_prediction.get(int(p.get("ticket", 0)))
             if pred is not None:
                 entry["forecast_direction"] = pred.get("direction", "flat")
@@ -1503,9 +1511,204 @@ class TradingLoop:
         candle_cache: dict[str, list[Candle]] = {}
         for pos in positions:
             try:
-                self._manage_one_position(pos, tick, spec, candle_cache)
+                self._smart_manage_position(pos, tick, spec, candle_cache)
             except Exception as exc:
                 _LOG.warning("position mgmt error: %s", exc)
+
+    def _smart_manage_position(
+        self,
+        pos: dict[str, Any],
+        tick: Any,
+        spec: Any = None,
+        candle_cache: dict[str, list[Candle]] | None = None,
+    ) -> None:
+        """Analyze the market state and choose the best SL/TP adjustment for an
+        open position: hold / breakeven / trail / lock profit / extend target."""
+        try:
+            ticket = int(pos.get("ticket", 0))
+        except (TypeError, ValueError):
+            return
+        if ticket == 0:
+            return
+        style = self._position_style(pos)
+        cfg = self._state.bots.get(style, {}) if style else {}
+        if not cfg.get("trade_management_enabled", True):
+            return
+        digits = int(getattr(spec, "digits", 2) or 2) if spec is not None else 2
+        point = float(getattr(spec, "point", 0.01) or 0.01) if spec is not None else 0.01
+        ptype = int(pos.get("type", 0))
+        direction = TradeDirection.BUY if ptype == 0 else TradeDirection.SELL
+        entry = float(pos.get("price_open", 0.0))
+        if entry <= 0:
+            return
+        current_sl = pos.get("sl")
+        current_tp = pos.get("tp")
+
+        style_key = style or "scalping"
+        cache = candle_cache if candle_cache is not None else {}
+        candles = cache.get(style_key)
+        if candles is None:
+            candles = self._get_style_candles(style_key)
+            cache[style_key] = candles
+        atr = self._compute_atr(candles) or 0.0
+
+        if ptype == 0:
+            profit_price = float(tick.bid) - entry
+            current_price = float(tick.bid)
+        else:
+            profit_price = entry - float(tick.ask)
+            current_price = float(tick.ask)
+        dir_sign = 1 if ptype == 0 else -1
+        cur_sl = float(current_sl) if current_sl else None
+        cur_tp = float(current_tp) if current_tp else None
+        conf = self._trade_confidence.get(ticket) or {}
+        tf_ctx = self._state.timeframe_context or {}
+
+        # Volatility regime governs trail/lock widths.
+        vol_mult = 1.0
+        vol_regime = "normal"
+        if candles and atr > 0:
+            pct = atr_and_percentile(
+                [c.high for c in candles], [c.low for c in candles], [c.close for c in candles]
+            )
+            if pct is not None:
+                snap = classify_volatility(pct[1])
+                vol_regime = str(snap.regime.value)
+                vol_mult = float(snap.stop_multiplier)
+
+        init_sl = conf.get("stop_loss") if conf.get("stop_loss") else current_sl
+        try:
+            risk0 = abs(entry - float(init_sl)) if init_sl else 0.0
+        except (TypeError, ValueError):
+            risk0 = 0.0
+        r_multiple = (profit_price / risk0) if risk0 > 0 else 0.0
+
+        trend_align = self._trend_alignment(tf_ctx, dir_sign)
+        cur_conf = float(conf.get("current_confidence", 0.5))
+
+        forecast_mech = str(cfg.get("forecast_mechanism", "balanced"))
+        prediction = (
+            self._predict_price_adjustment(candles, atr, forecast_mech)
+            if atr > 0
+            else {"direction": "flat", "score": 0.0, "probability": 0.0,
+                  "predicted_move": 0.0, "mechanism": forecast_mech}
+        )
+        self._trade_prediction[ticket] = prediction
+        forecast_alignment = dir_sign * float(prediction.get("score", 0.0))
+
+        be_price = max(float(cfg.get("breakeven_points", 1.5)), atr * 0.5 if atr > 0 else 0.0)
+        trail_start_price = max(
+            float(cfg.get("trailing_start_points", 2.5)), atr * 0.8 if atr > 0 else 0.0
+        )
+        base_trail = max(float(cfg.get("trailing_distance", 1.5)), atr * 0.5 if atr > 0 else 0.0)
+        min_gap = max(point, atr * 0.1 if atr > 0 else point)
+        tp_gap = max(point * 2, atr * 0.2 if atr > 0 else point * 2)
+
+        if candles and atr > 0:
+            struct_sl, struct_tp = self._compute_best_stops(direction, entry, candles, atr, digits)
+            analyzer = MarketStructureAnalyzer()
+            supports = analyzer.support_levels(candles)
+            resistances = analyzer.resistance_levels(candles)
+        else:
+            struct_sl, struct_tp = cur_sl, cur_tp
+            supports, resistances = [], []
+        # Candidate protective stops (labels describe the chosen action).
+        stops: list[tuple[float, str]] = []
+        if struct_sl is not None:
+            stops.append((float(struct_sl), "structure"))
+        if profit_price >= be_price:
+            stops.append((entry, "breakeven"))
+        if profit_price >= trail_start_price:
+            trail = max(base_trail, atr * 0.6 if atr > 0 else base_trail) * vol_mult
+            stops.append((current_price - trail if ptype == 0 else current_price + trail, "trail"))
+        adverse = (forecast_alignment <= -0.3) or (trend_align <= 0.40) or (cur_conf <= 0.35)
+        if profit_price > 0 and adverse:
+            lock = (atr * 0.25 if atr > 0 else base_trail)
+            stops.append((current_price - lock if ptype == 0 else current_price + lock, "lock"))
+
+        def _clamp_gap(s: float) -> float:
+            return min(s, current_price - min_gap) if ptype == 0 else max(s, current_price + min_gap)
+
+        new_sl = cur_sl
+        action = "hold"
+        if stops:
+            clamped = [(_clamp_gap(s), label) for s, label in stops]
+            if ptype == 0:
+                best_sl, best_label = max(clamped, key=lambda t: t[0])
+                if cur_sl is None or best_sl > cur_sl:
+                    new_sl, action = best_sl, best_label
+            else:
+                best_sl, best_label = min(clamped, key=lambda t: t[0])
+                if cur_sl is None or best_sl < cur_sl:
+                    new_sl, action = best_sl, best_label
+        if new_sl is not None:
+            new_sl = round(float(new_sl), digits)
+
+        # Best take-profit target: extend with the trend, tighten when fading.
+        new_tp = cur_tp
+        tp_action = ""
+        strong = trend_align >= 0.65 and forecast_alignment >= 0.2
+        fading = trend_align <= 0.45 or forecast_alignment <= -0.1
+        target = None
+        if candles and atr > 0:
+            cap = atr * 8.0
+            if ptype == 0:
+                above = [r for r in resistances if r > current_price + tp_gap]
+                if above:
+                    target = min(min(above), entry + cap)
+            else:
+                below = [s for s in supports if s < current_price - tp_gap]
+                if below:
+                    target = max(max(below), entry - cap)
+        if target is not None:
+            if ptype == 0:
+                if strong and (cur_tp is None or target > cur_tp):
+                    new_tp, tp_action = target, "extend_tp"
+                elif fading and profit_price > 0 and cur_tp is not None and current_price + tp_gap < target < cur_tp:
+                    new_tp, tp_action = target, "tighten_tp"
+            else:
+                if strong and (cur_tp is None or target < cur_tp):
+                    new_tp, tp_action = target, "extend_tp"
+                elif fading and profit_price > 0 and cur_tp is not None and cur_tp < target < current_price - tp_gap:
+                    new_tp, tp_action = target, "tighten_tp"
+        if new_tp is not None:
+            new_tp = round(float(new_tp), digits)
+
+        if action == "hold" and tp_action:
+            action = tp_action
+        elif action != "hold" and tp_action:
+            action = action + "+" + tp_action
+        reason = "trend %s %.2f | forecast %+.2f | vol %s | %.2fR | conf %.2f" % (
+            "with" if trend_align >= 0.5 else "against",
+            trend_align, forecast_alignment, vol_regime, r_multiple, cur_conf,
+        )
+        if conf is not None:
+            conf["mgmt_action"] = action
+            conf["mgmt_reason"] = reason
+            conf["mgmt_r_multiple"] = round(r_multiple, 3)
+
+        # Apply only meaningful changes; SL ratchets, TP never crosses price.
+        min_sl_move = max(point, atr * 0.1 if atr > 0 else point)
+        min_tp_move = max(point, atr * 0.5 if atr > 0 else point)
+        sl_changed = new_sl is not None and (cur_sl is None or abs(new_sl - cur_sl) >= min_sl_move)
+        tp_changed = new_tp is not None and (cur_tp is None or abs(new_tp - cur_tp) >= min_tp_move)
+        if not (sl_changed or tp_changed):
+            return
+        if new_sl is None and cur_sl is None:
+            return
+        sl_arg = new_sl if new_sl is not None else cur_sl
+        tp_arg = new_tp if new_tp is not None else cur_tp
+        ok = self._broker.modify_position(ticket, sl_arg, tp_arg)
+        if ok:
+            parts = []
+            if sl_changed and new_sl is not None:
+                parts.append("SL->%s" % new_sl)
+            if tp_changed and new_tp is not None:
+                parts.append("TP->%s" % new_tp)
+            if parts:
+                self._state.add_log(
+                    "info", "%s | %s (ticket %s)" % (" ".join(parts), action, ticket)
+                )
 
     def _manage_one_position(
         self,

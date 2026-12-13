@@ -191,7 +191,7 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
   <section class="card" data-card="risk"><div class="card-head"><h2>Risk</h2></div><div class="card-body" id="risk">&ndash;</div></section>
   <section class="card" data-card="monitoring"><div class="card-head"><h2>Health</h2></div><div class="card-body" id="monitoring">&ndash;</div></section>
   <section class="card" data-card="recon"><div class="card-head"><h2>Reconciliation</h2></div><div class="card-body" id="recon">&ndash;</div></section>
-  <section class="card wide" data-card="positions"><div class="card-head"><h2>Open Positions</h2></div><div class="card-body"><table><thead><tr><th>Ticket</th><th>Side</th><th>Symbol</th><th>Vol</th><th>Entry</th><th>SL</th><th>TP</th><th>P/L</th><th>Confidence</th><th>Forecast</th></tr></thead><tbody id="positionsBody"></tbody></table></div></section>
+  <section class="card wide" data-card="positions"><div class="card-head"><h2>Open Positions</h2></div><div class="card-body"><table><thead><tr><th>Ticket</th><th>Side</th><th>Symbol</th><th>Vol</th><th>Entry</th><th>SL</th><th>TP</th><th>P/L</th><th>Confidence</th><th>Forecast</th><th>Manage</th></tr></thead><tbody id="positionsBody"></tbody></table></div></section>
   <section class="card wide" data-card="pending"><div class="card-head"><h2>Pending Limit Orders</h2></div><div class="card-body"><table><thead><tr><th>Ticket</th><th>Type</th><th>Price</th><th>SL</th><th>TP</th><th>Bot</th><th>Age</th><th>Status</th><th>Actions</th></tr></thead><tbody id="pendingBody"></tbody></table></div></section>
   <section class="card wide" data-card="history"><div class="card-head"><h2>Trade History</h2></div><div class="card-body"><table><thead><tr><th>Ticket</th><th>Symbol</th><th>Side</th><th>Vol</th><th>Entry</th><th>Exit</th><th>P/L</th><th>Style</th><th>Conf</th><th>Reason</th><th>Closed</th></tr></thead><tbody id="historyBody"></tbody></table></div></section>
   <section class="card" data-card="equity"><div class="card-head"><h2>Equity &amp; Drawdown</h2></div><div class="card-body charts"><div id="equityChart"></div><div id="ddChart"></div></div></section>
@@ -480,7 +480,7 @@ function renderRecon(rc){
   byId('recon').innerHTML=kv([['Resolved',rc.resolved?pill('YES','green'):pill('NO','red')]]);
 }
 function renderPositions(po){
-  if(!po.length){byId('positionsBody').innerHTML='<tr><td colspan="10" class="muted">No open positions</td></tr>';return;}
+  if(!po.length){byId('positionsBody').innerHTML='<tr><td colspan="11" class="muted">No open positions</td></tr>';return;}
   byId('positionsBody').innerHTML=po.map(p=>{
     const c=p.confidence!=null?Number(p.confidence):null;
     const d=p.confidence_decision||'';
@@ -507,7 +507,7 @@ function renderPositions(po){
       const fc=fd==='up'?'pos':fd==='down'?'neg':'muted';
       fcCell='<span class="'+fc+'">'+arrow+'</span>'+(fp!=null?' <span class="muted" style="font-size:10px">'+fp+'%</span>':'');
     }
-    return '<tr><td>'+esc(p.ticket)+'</td><td>'+(p.type===0?'<span class="pos">BUY</span>':p.type===1?'<span class="neg">SELL</span>':esc(p.type))+'</td><td>'+esc(p.symbol)+'</td><td>'+n4(p.volume)+'</td><td>'+n2(p.price_open)+'</td><td class="muted">'+slCell+'</td><td class="muted">'+tpCell+'</td><td class="'+sign(p.profit)+'">'+n2(p.profit)+'</td><td>'+confCell+'</td><td>'+fcCell+'</td></tr>';
+    return '<tr><td>'+esc(p.ticket)+'</td><td>'+(p.type===0?'<span class="pos">BUY</span>':p.type===1?'<span class="neg">SELL</span>':esc(p.type))+'</td><td>'+esc(p.symbol)+'</td><td>'+n4(p.volume)+'</td><td>'+n2(p.price_open)+'</td><td class="muted">'+slCell+'</td><td class="muted">'+tpCell+'</td><td class="'+sign(p.profit)+'">'+n2(p.profit)+'</td><td>'+confCell+'</td><td>'+fcCell+'</td><td title="'+esc(p.mgmt_reason||'')+'">'+esc(p.mgmt_action||'–')+'</td></tr>';
   }).join('');
 }
 function renderHistory(hi){
