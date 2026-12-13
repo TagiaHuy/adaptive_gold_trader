@@ -33,11 +33,11 @@ class MeanReversionStrategy(BaseStrategy):
 
     # Strategy parameters
     RSI_PERIOD = 14
-    RSI_OVERBOUGHT = 55  # Loosened for testing; was 70
-    RSI_OVERSOLD = 45  # Loosened for testing; was 30
+    RSI_OVERBOUGHT = 70
+    RSI_OVERSOLD = 30
     BB_PERIOD = 20
     BB_STD_DEV = 2.0
-    ADX_TREND_THRESHOLD = 100  # Effectively disabled for testing; was 25
+    ADX_TREND_THRESHOLD = 25
     CONFIRMATION_CANDLES = 3  # Number of candles for confirmation
 
     def __init__(self, config: Optional[Dict[str, Any]] = None) -> None:

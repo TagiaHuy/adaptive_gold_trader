@@ -149,12 +149,18 @@ class IndicatorEngine:
     @staticmethod
     def bollinger_bands(prices: np.ndarray, period: int = 20,
                        std_dev: float = 2.0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Bollinger Bands."""
+        """Bollinger Bands (arrays aligned to the input length, NaN-padded)."""
         if len(prices) < period:
             raise ValueError(f"Need at least {period} price points for Bollinger Bands")
         middle = IndicatorEngine.sma_array(prices, period)
-        stds = np.std(np.stack([prices[i - period + 1 : i + 1] for i in range(period - 1, len(prices))]),
-                     axis=1)
+        # Rolling std aligned to the SAME length as ``middle`` (NaN before the
+        # first full window) so upper/lower broadcast correctly. The previous
+        # version returned a shorter std array and always raised a shape error.
+        stds = np.full(len(prices), np.nan)
+        stds[period - 1:] = np.std(
+            np.stack([prices[i - period + 1: i + 1] for i in range(period - 1, len(prices))]),
+            axis=1,
+        )
         upper = middle + (std_dev * stds)
         lower = middle - (std_dev * stds)
         return middle, upper, lower

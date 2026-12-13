@@ -4,6 +4,15 @@ All notable changes to the Adaptive Gold Trader are documented here.
 
 ## [Unreleased] — VTMarkets demo + direction bots + self-optimizing strategies
 
+### Fixed
+- **`IndicatorEngine.bollinger_bands` shape bug**: the rolling standard-deviation
+  array was shorter than the SMA array, so `upper`/`lower` always raised a
+  `shapes (N,) (N-period+1,)` broadcast error — crashing `MeanReversionStrategy`
+  on every signal (spamming the log) and silently disabling it. The std array is
+  now NaN-padded to the full input length. Also restored `MeanReversionStrategy`
+  thresholds to their intended values (RSI 30/70, ADX 25) after the "loosened
+  for testing" overrides.
+
 ### Changed
 - **Direction bots replace per-style bots**: the bot model is now two
   independently configurable bots — **Buy bot** (long only) and **Sell bot**
