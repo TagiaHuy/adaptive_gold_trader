@@ -500,6 +500,8 @@ class TradingLoop:
         thinking.append("Multi-timeframe trend: %s." % trend)
         if sel:
             thinking.append("Strategies considered: %s." % ", ".join(sorted(sel)))
+        if plan.get("fallback"):
+            thinking.append(str(plan.get("fallback")))
         if best.get("strategy"):
             thinking.append(
                 "Best signal: %s %s (confidence %s, R:R %s)."
@@ -1134,7 +1136,8 @@ class TradingLoop:
             )
             return
 
-        enabled = set(self._registry.get_enabled().keys())
+        enabled_all = set(self._registry.get_enabled().keys())
+        enabled = enabled_all
         if mode == "counter":
             enabled = enabled.intersection({"CounterTrendStrategy"})
         elif mode == "trend":
@@ -1148,6 +1151,24 @@ class TradingLoop:
             available_strategies=enabled,
             all_strategies=self._registry.get_all(),
         )
+        # Counter mode in a non-ranging regime would otherwise select nothing and
+        # sit idle for as long as the trend lasts. Fall back to the adaptive
+        # suite so the bot can still trade; it keeps using counter setups
+        # whenever the regime actually allows them.
+        if mode == "counter" and not selected and bool(
+            bot_cfg.get("counter_fallback_adaptive", True)
+        ):
+            selected = self._selector.select_strategies(
+                regime=regime,
+                trading_style=trading_style,
+                available_strategies=enabled_all,
+                all_strategies=self._registry.get_all(),
+            )
+            if selected:
+                self._state.planning["fallback"] = (
+                    "counter mode: no counter setups in %s regime — using adaptive "
+                    "strategies" % regime_val
+                )
         self._state.planning["selected_strategies"] = sorted(selected)
         self._state.planning["intent"] = f"[{style}] evaluating {len(selected)} strategies..."
 

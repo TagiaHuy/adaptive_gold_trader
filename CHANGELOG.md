@@ -25,6 +25,12 @@ All notable changes to the Adaptive Gold Trader are documented here.
   blanks or a misleading `0.00`. The engine now seeds those fields from the live
   position, and the History table renders `–` for genuinely-unknown values
   instead of zeros.
+- **Counter mode sat idle during trends**: in `counter` mode the selector only
+  offered `CounterTrendStrategy`, which is regime-gated to ranging/low-vol — so
+  a trending market produced *no strategies → no signals* indefinitely. Counter
+  mode now **falls back to the adaptive strategy suite** when the current regime
+  has no counter setups, so the bot keeps trading (and still prefers counter
+  setups whenever the regime allows them). Per-bot toggle `counter_fallback_adaptive`.
 
 ### Changed
 - **Direction bots replace per-style bots**: the bot model is now two

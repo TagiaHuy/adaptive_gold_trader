@@ -59,6 +59,7 @@ class EngineState:
                 "min_confidence": 0.5,
                 "min_trend_alignment": 0.55,
                 "skip_uncertain_regime": True,
+                "counter_fallback_adaptive": True,
             },
             "sell": {
                 "enabled": True,
@@ -84,6 +85,7 @@ class EngineState:
                 "min_confidence": 0.5,
                 "min_trend_alignment": 0.55,
                 "skip_uncertain_regime": True,
+                "counter_fallback_adaptive": True,
             },
         }
     )
@@ -322,6 +324,8 @@ class EngineState:
                     entry["min_trend_alignment"] = min(1.0, max(0.0, float(ma)))
                 if "skip_uncertain_regime" in value:
                     entry["skip_uncertain_regime"] = bool(value["skip_uncertain_regime"])
+                if "counter_fallback_adaptive" in value:
+                    entry["counter_fallback_adaptive"] = bool(value["counter_fallback_adaptive"])
         if risk_params is not None:
             for key, value in risk_params.items():
                 if key in self.risk_params and isinstance(value, (int, float)):

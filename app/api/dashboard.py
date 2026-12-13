@@ -251,6 +251,7 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
         <label class="row"><span>Min confidence</span><input id="botBuyMinConf" type="number" min="0" max="1" step="0.05"/></label>
         <label class="row"><span>Min trend align</span><input id="botBuyMinAlign" type="number" min="0" max="1" step="0.05"/></label>
         <label class="row"><span>Skip uncertain</span><input id="botBuySkipUncertain" type="checkbox"/></label>
+        <label class="row"><span>Counter&rarr;trend fallback</span><input id="botBuyCounterFallback" type="checkbox"/></label>
       </div>
       <div class="bot-block">
         <div class="bot-title">Sell bot <small>short only</small></div>
@@ -277,6 +278,7 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
         <label class="row"><span>Min confidence</span><input id="botSellMinConf" type="number" min="0" max="1" step="0.05"/></label>
         <label class="row"><span>Min trend align</span><input id="botSellMinAlign" type="number" min="0" max="1" step="0.05"/></label>
         <label class="row"><span>Skip uncertain</span><input id="botSellSkipUncertain" type="checkbox"/></label>
+        <label class="row"><span>Counter&rarr;trend fallback</span><input id="botSellCounterFallback" type="checkbox"/></label>
       </div>
       <div class="settings-sep">Risk management</div>
       <div class="bot-block">
@@ -633,6 +635,7 @@ function loadTradingSettings(){
       byId('bot'+k+'MinConf').value=(b.min_confidence!=null?b.min_confidence:0.5);
       byId('bot'+k+'MinAlign').value=(b.min_trend_alignment!=null?b.min_trend_alignment:0.55);
       byId('bot'+k+'SkipUncertain').checked=b.skip_uncertain_regime!==false;
+      byId('bot'+k+'CounterFallback').checked=b.counter_fallback_adaptive!==false;
     });
     const rp=s.risk_params||{};
     byId('riskPerTrade').value=(rp.risk_per_trade_pct!=null?rp.risk_per_trade_pct:0.25);
@@ -671,6 +674,7 @@ async function saveTradingSettings(){
       min_confidence:Number(byId('bot'+k+'MinConf').value),
       min_trend_alignment:Number(byId('bot'+k+'MinAlign').value),
       skip_uncertain_regime:byId('bot'+k+'SkipUncertain').checked,
+      counter_fallback_adaptive:byId('bot'+k+'CounterFallback').checked,
     }])),
     account_login:byId('accountLogin').value?Number(byId('accountLogin').value):undefined,
     account_password:byId('accountPassword').value||undefined,
