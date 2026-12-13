@@ -304,11 +304,11 @@ let settings=Object.assign({theme:'dark',interval:5,hidden:[]},LS.get('agt_setti
 let timer=null;
 
 const key=byId('key');
-key.value=LS.get('agt_key','');
-key.addEventListener('change',()=>{LS.set('agt_key',key.value);refresh();});
+key.value=LS.get('agt_key','read-key');
+let _keyTimer=null;key.addEventListener('input',()=>{LS.set('agt_key',key.value);clearTimeout(_keyTimer);_keyTimer=setTimeout(refresh,500);});key.addEventListener('keydown',e=>{if(e.key==='Enter'){LS.set('agt_key',key.value);refresh();}});key.addEventListener('change',()=>{LS.set('agt_key',key.value);refresh();});
 
 function setConn(s,msg){const el=byId('conn');el.textContent=msg;el.className='dot '+(s||'');}
-async function get(path){const r=await fetch(path,{headers:{'X-API-Key':key.value}});if(!r.ok)throw new Error('HTTP '+r.status);return r.json();}
+async function get(path){const r=await fetch(path,{headers:{'X-API-Key':key.value}});if(!r.ok){throw new Error((r.status===401||r.status===403)?('invalid API key ('+r.status+')'):('HTTP '+r.status));}return r.json();}
 
 function applyTheme(){document.body.classList.toggle('light',settings.theme==='light');byId('themeSelect').value=settings.theme;}
 function applyInterval(){byId('intervalSelect').value=String(settings.interval);if(timer)clearInterval(timer);timer=setInterval(refresh,settings.interval*1000);}
@@ -386,7 +386,7 @@ function renderPending(po){
     const status=o.expired?'<span class="neg">stale</span>':'<span class="muted">pending</span>';
     const age=(o.age_seconds!=null?o.age_seconds:0);
     const ageCell=age>=3600?Math.floor(age/3600)+'h'+Math.floor((age%3600)/60)+'m':age+'s';
-    return '<tr><td>'+esc(o.ticket)+'</td><td>'+side+'</td><td>'+n4(o.price)+'</td><td>'+(o.sl!=null?n4(o.sl):'&ndash;')+'</td><td>'+(o.tp!=null?n4(o.tp):'&ndash;')+'</td><td>'+esc(o.style||'')+'</td><td>'+ageCell+'</td><td>'+status+'</td><td><button style="padding:2px 6px" onclick="modifyPending(\''+esc(o.ticket)+'\','+Number(o.price||0)+')">Edit</button> <button style="padding:2px 6px" onclick="cancelPending(\''+esc(o.ticket)+'\')">Cancel</button></td></tr>';
+    return '<tr><td>'+esc(o.ticket)+'</td><td>'+side+'</td><td>'+n4(o.price)+'</td><td>'+(o.sl!=null?n4(o.sl):'&ndash;')+'</td><td>'+(o.tp!=null?n4(o.tp):'&ndash;')+'</td><td>'+esc(o.style||'')+'</td><td>'+ageCell+'</td><td>'+status+'</td><td><button data-act="edit" data-ticket="'+esc(o.ticket)+'" data-price="'+Number(o.price||0)+'" style="padding:2px 6px">Edit</button> <button data-act="cancel" data-ticket="'+esc(o.ticket)+'" style="padding:2px 6px">Cancel</button></td></tr>';
   }).join('');
   byId('pendingBody').innerHTML=rows||'<tr><td colspan="9" class="muted">no pending limit orders</td></tr>';
 }
@@ -700,6 +700,7 @@ byId('themeSelect').onchange=e=>{settings.theme=e.target.value;save();applyTheme
 byId('intervalSelect').onchange=e=>{settings.interval=Number(e.target.value);save();applyInterval();};
 byId('resetBtn').onclick=()=>{settings={theme:'dark',interval:5,hidden:[]};save();applyTheme();applyInterval();applyHidden();};
 
+byId('pendingBody').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const t=b.getAttribute('data-ticket');const act=b.getAttribute('data-act');if(act==='edit'){modifyPending(t,Number(b.getAttribute('data-price')||0));}else if(act==='cancel'){cancelPending(t);}});
 applyTheme();applyInterval();applyHidden();buildToggles();loadSavedAccounts();loadTradingSettings();refresh();
 </script>
 </body></html>"""

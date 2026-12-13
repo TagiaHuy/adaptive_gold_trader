@@ -12,6 +12,13 @@ All notable changes to the Adaptive Gold Trader are documented here.
   now NaN-padded to the full input length. Also restored `MeanReversionStrategy`
   thresholds to their intended values (RSI 30/70, ADX 25) after the "loosened
   for testing" overrides.
+- **Dashboard blank / dead after entering the API key**: the pending-order
+  `Edit`/`Cancel` buttons embedded `\'` escapes that Python consumed inside the
+  triple-quoted HTML string, producing invalid JavaScript that stopped the
+  entire page from running (so nothing rendered regardless of the key).
+  Replaced them with `data-*` attributes + a delegated click handler (no
+  escaping), defaulted the API-key box to the valid `read-key`, and made
+  typing / Enter trigger an immediate refresh.
 
 ### Changed
 - **Direction bots replace per-style bots**: the bot model is now two
