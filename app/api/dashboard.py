@@ -241,6 +241,9 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
         <label class="row"><span>Auto-optimize</span><input id="botBuyAutoOpt" type="checkbox"/></label>
         <label class="row"><span>&nbsp;&nbsp;Limit timeout (s)</span><input id="botBuyLimitTimeout" type="number" min="0" step="1"/></label>
         <label class="row"><span>&nbsp;&nbsp;Cancel stale limits</span><input id="botBuyCancelStale" type="checkbox"/></label>
+        <label class="row"><span>Strategy mode</span><select id="botBuyMode"><option value="adaptive">adaptive</option><option value="trend">trend</option><option value="counter">counter</option></select></label>
+        <label class="row"><span>&nbsp;&nbsp;Counter max losses</span><input id="botBuyCounterMaxLoss" type="number" min="1" step="1"/></label>
+        <label class="row"><span>&nbsp;&nbsp;Counter cooldown (s)</span><input id="botBuyCounterCooldown" type="number" min="0" step="60"/></label>
       </div>
       <div class="bot-block">
         <div class="bot-title">Sell bot <small>short only</small></div>
@@ -257,6 +260,9 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
         <label class="row"><span>Auto-optimize</span><input id="botSellAutoOpt" type="checkbox"/></label>
         <label class="row"><span>&nbsp;&nbsp;Limit timeout (s)</span><input id="botSellLimitTimeout" type="number" min="0" step="1"/></label>
         <label class="row"><span>&nbsp;&nbsp;Cancel stale limits</span><input id="botSellCancelStale" type="checkbox"/></label>
+        <label class="row"><span>Strategy mode</span><select id="botSellMode"><option value="adaptive">adaptive</option><option value="trend">trend</option><option value="counter">counter</option></select></label>
+        <label class="row"><span>&nbsp;&nbsp;Counter max losses</span><input id="botSellCounterMaxLoss" type="number" min="1" step="1"/></label>
+        <label class="row"><span>&nbsp;&nbsp;Counter cooldown (s)</span><input id="botSellCounterCooldown" type="number" min="0" step="60"/></label>
       </div>
       <div class="settings-sep">Risk management</div>
       <div class="bot-block">
@@ -584,6 +590,9 @@ function loadTradingSettings(){
       byId('bot'+k+'AutoOpt').checked=b.auto_optimize_mechanisms!==false;
       byId('bot'+k+'LimitTimeout').value=(b.limit_order_timeout_seconds!=null?b.limit_order_timeout_seconds:900);
       byId('bot'+k+'CancelStale').checked=b.limit_order_cancel_stale!==false;
+      byId('bot'+k+'Mode').value=b.strategy_mode||'adaptive';
+      byId('bot'+k+'CounterMaxLoss').value=(b.counter_max_consecutive_losses!=null?b.counter_max_consecutive_losses:3);
+      byId('bot'+k+'CounterCooldown').value=(b.counter_cooldown_seconds!=null?b.counter_cooldown_seconds:3600);
     });
     const rp=s.risk_params||{};
     byId('riskPerTrade').value=(rp.risk_per_trade_pct!=null?rp.risk_per_trade_pct:0.25);
@@ -612,6 +621,9 @@ async function saveTradingSettings(){
       auto_optimize_mechanisms:byId('bot'+k+'AutoOpt').checked,
       limit_order_timeout_seconds:Number(byId('bot'+k+'LimitTimeout').value)||0,
       limit_order_cancel_stale:byId('bot'+k+'CancelStale').checked,
+      strategy_mode:byId('bot'+k+'Mode').value,
+      counter_max_consecutive_losses:Number(byId('bot'+k+'CounterMaxLoss').value)||3,
+      counter_cooldown_seconds:Number(byId('bot'+k+'CounterCooldown').value)||3600,
     }])),
     account_login:byId('accountLogin').value?Number(byId('accountLogin').value):undefined,
     account_password:byId('accountPassword').value||undefined,

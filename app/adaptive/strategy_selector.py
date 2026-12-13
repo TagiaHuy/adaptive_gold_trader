@@ -39,6 +39,7 @@ class StrategySelector:
         MarketRegime.RANGING: {
             "TrendFollowingStrategy", "MomentumStrategy",
             "MeanReversionStrategy", "BreakoutStrategy", "ScalpingStrategy",
+            "CounterTrendStrategy",
         },
         MarketRegime.HIGH_VOLATILITY: {
             "TrendFollowingStrategy", "MomentumStrategy",
@@ -47,6 +48,7 @@ class StrategySelector:
         MarketRegime.LOW_VOLATILITY: {
             "TrendFollowingStrategy", "MomentumStrategy",
             "MeanReversionStrategy", "BreakoutStrategy", "ScalpingStrategy",
+            "CounterTrendStrategy",
         },
         MarketRegime.BREAKOUT: {
             "TrendFollowingStrategy", "MomentumStrategy",

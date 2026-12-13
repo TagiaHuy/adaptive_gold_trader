@@ -143,6 +143,9 @@ class TradingLoop:
         self._strategy_stats: dict[str, dict[str, dict[str, Any]]] = {}
         # Live tracking of placed limit orders (ticket -> placement metadata).
         self._pending_limits: dict[str, dict[str, Any]] = {}
+        # Counter-trend kill-switch: per-bot consecutive-loss streak + cooldown.
+        self._counter_streak: dict[str, int] = {}
+        self._counter_cooldown_until: dict[str, float] = {}
 
         self._running = False
         self._thread: threading.Thread | None = None
@@ -914,6 +917,18 @@ class TradingLoop:
             return
         bot_cfg = self._state.bots.get(style, {})
         only_direction = _BOT_DIRECTION.get(style)
+        mode = str(bot_cfg.get("strategy_mode", "adaptive"))
+        if mode == "counter":
+            cooldown_until = self._counter_cooldown_until.get(style, 0.0)
+            if time.time() < cooldown_until:
+                remaining = int(cooldown_until - time.time())
+                self._state.planning = {
+                    "timestamp": datetime.now(UTC).isoformat(),
+                    "style": style,
+                    "decision": "counter_cooldown",
+                    "intent": f"[{style}] counter-trend cooling down ({remaining}s remaining)",
+                }
+                return
         limit_orders = bool(bot_cfg.get("limit_orders_enabled", False))
         limit_offset = float(bot_cfg.get("limit_order_offset", 1.0))
         limit = int(bot_cfg.get("max_orders", 2))
@@ -974,6 +989,12 @@ class TradingLoop:
         }
 
         enabled = set(self._registry.get_enabled().keys())
+        if mode == "counter":
+            enabled = enabled.intersection({"CounterTrendStrategy"})
+        elif mode == "trend":
+            enabled = enabled.intersection(
+                {"TrendFollowingStrategy", "MomentumStrategy", "BreakoutStrategy"}
+            )
         trading_style = _STYLE_MAP.get(style, TradingStyle.ADAPTIVE)
         selected = self._selector.select_strategies(
             regime=regime,
@@ -1241,6 +1262,7 @@ class TradingLoop:
                 "decision": "holding",
                 "confidence_mechanism": str(bot_cfg.get("confidence_mechanism", "balanced")),
                 "forecast_mechanism": str(bot_cfg.get("forecast_mechanism", "balanced")),
+                "strategy_mode": mode,
             }
             self._state.planning["decision"] = "filled"
             self._state.planning["intent"] = (
@@ -1480,6 +1502,7 @@ class TradingLoop:
                 "decision": "holding",
                 "confidence_mechanism": str(cfg_seed.get("confidence_mechanism", "balanced")),
                 "forecast_mechanism": str(cfg_seed.get("forecast_mechanism", "balanced")),
+                "strategy_mode": str(cfg_seed.get("strategy_mode", "adaptive")),
             }
             self._trade_confidence[ticket] = conf
 
@@ -1742,6 +1765,7 @@ class TradingLoop:
             "forecast_mechanism": meta.get("forecast_mechanism"),
             "forecast_score": meta.get("forecast_score"),
             "forecast_direction": meta.get("forecast_direction"),
+            "strategy_mode": meta.get("strategy_mode"),
             "exit_time": exit_time,
             "exit_price": exit_price,
             "profit": round(profit, 2),
@@ -1753,6 +1777,27 @@ class TradingLoop:
         }
         self._state.trade_history.append(record)
         self._state.trade_history = self._state.trade_history[-1000:]
+
+        # Counter-trend kill-switch: pause the bot after consecutive losses.
+        if meta.get("strategy_mode") == "counter":
+            bot_style = meta.get("style")
+            bot_cfg = self._state.bots.get(bot_style, {})
+            max_losses = int(bot_cfg.get("counter_max_consecutive_losses", 3))
+            cooldown = float(bot_cfg.get("counter_cooldown_seconds", 3600))
+            if profit <= 0:
+                streak = self._counter_streak.get(bot_style, 0) + 1
+                self._counter_streak[bot_style] = streak
+                if streak >= max_losses:
+                    self._counter_cooldown_until[bot_style] = time.time() + cooldown
+                    self._counter_streak[bot_style] = 0
+                    self._state.add_log(
+                        "warning",
+                        f"{bot_style} counter-trend: {max_losses} consecutive losses -> "
+                        f"pausing counter mode for {int(cooldown)}s",
+                    )
+            else:
+                self._counter_streak[bot_style] = 0
+
         self._persist_trade(record)
         self._state.add_log(
             "info",

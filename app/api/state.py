@@ -49,6 +49,9 @@ class EngineState:
                 "confidence_mechanism": "balanced",
                 "forecast_mechanism": "balanced",
                 "auto_optimize_mechanisms": True,
+                "strategy_mode": "adaptive",
+                "counter_max_consecutive_losses": 3,
+                "counter_cooldown_seconds": 3600,
             },
             "sell": {
                 "enabled": True,
@@ -64,6 +67,9 @@ class EngineState:
                 "confidence_mechanism": "balanced",
                 "forecast_mechanism": "balanced",
                 "auto_optimize_mechanisms": True,
+                "strategy_mode": "adaptive",
+                "counter_max_consecutive_losses": 3,
+                "counter_cooldown_seconds": 3600,
             },
         }
     )
@@ -280,6 +286,16 @@ class EngineState:
                         entry[f] = v.strip()
                 if "auto_optimize_mechanisms" in value:
                     entry["auto_optimize_mechanisms"] = bool(value["auto_optimize_mechanisms"])
+                if "strategy_mode" in value:
+                    mode = str(value["strategy_mode"]).strip()
+                    if mode in ("adaptive", "trend", "counter"):
+                        entry["strategy_mode"] = mode
+                cl = value.get("counter_max_consecutive_losses")
+                if isinstance(cl, (int, float)):
+                    entry["counter_max_consecutive_losses"] = max(0, int(cl))
+                cc = value.get("counter_cooldown_seconds")
+                if isinstance(cc, (int, float)):
+                    entry["counter_cooldown_seconds"] = max(0.0, float(cc))
         if risk_params is not None:
             for key, value in risk_params.items():
                 if key in self.risk_params and isinstance(value, (int, float)):

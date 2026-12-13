@@ -15,6 +15,7 @@ from app.strategies.mean_reversion import MeanReversionStrategy
 from app.strategies.breakout import BreakoutStrategy
 from app.strategies.momentum import MomentumStrategy
 from app.strategies.scalping import ScalpingStrategy
+from app.strategies.counter_trend import CounterTrendStrategy
 
 
 class StrategyRegistry:
@@ -49,6 +50,9 @@ class StrategyRegistry:
 
         # Register ScalpingStrategy
         self.register(ScalpingStrategy())
+
+        # Register CounterTrendStrategy
+        self.register(CounterTrendStrategy())
 
         self._initialized = True
 

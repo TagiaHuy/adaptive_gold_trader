@@ -78,6 +78,17 @@ All notable changes to the Adaptive Gold Trader are documented here.
   `limit_order_cancel_stale` is on), so stale entries that never fill are
   cleaned up instead of lingering. Exposed via a "Pending Limit Orders"
   dashboard card with Edit/Cancel actions.
+- **Counter-trend bot mode**: each direction bot can now run in `trend`,
+  `adaptive`, or **`counter`** mode (`strategy_mode` in settings, editable per
+  bot in the dashboard). In counter mode the bot trades only the
+  `CounterTrendStrategy` — fading overextended moves (RSI extreme + price
+  z-score beyond the EMA + outer Bollinger band + a reversal-candle
+  confirmation) — and only in ranging / low-volatility regimes (enforced by the
+  strategy selector map, plus a hard **ADX trend veto** so it never fades a
+  moving market). The engine's adaptive SL/TP then gives it a tight,
+  structure-based stop and a mean-facing target. A per-bot **kill-switch** pauses
+  counter mode for a cooldown after N consecutive losses
+  (`counter_max_consecutive_losses`, `counter_cooldown_seconds`).
 
 - **Per-style trading bots**: each trading style (scalping / intraday / swing)
   is now its own bot that can be enabled/disabled independently. Added
