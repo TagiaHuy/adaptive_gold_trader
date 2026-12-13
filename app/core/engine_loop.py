@@ -1507,11 +1507,28 @@ class TradingLoop:
             ptype = int(pos.get("type", 0))
             style_seed = self._position_style(pos)
             cfg_seed = self._state.bots.get(style_seed, {})
+            entry_ts = pos.get("time")
+            try:
+                entry_time = (
+                    datetime.fromtimestamp(int(entry_ts), tz=UTC).isoformat()
+                    if entry_ts
+                    else datetime.now(UTC).isoformat()
+                )
+            except (TypeError, ValueError):
+                entry_time = datetime.now(UTC).isoformat()
+            price_open = float(pos.get("price_open", 0.0) or 0.0)
+            pos_volume = float(pos.get("volume", 0.0) or 0.0)
             conf = {
                 "style": style_seed,
+                "strategy": None,
                 "direction": "buy" if ptype == 0 else "sell",
+                "entry_time": entry_time,
+                "entry_price": price_open if price_open > 0 else None,
+                "volume": pos_volume if pos_volume > 0 else None,
                 "stop_loss": float(pos.get("sl", 0.0)) if pos.get("sl") else None,
                 "take_profit": float(pos.get("tp", 0.0)) if pos.get("tp") else None,
+                "risk_amount": None,
+                "risk_percent": None,
                 "entry_confidence": 0.5,
                 "current_confidence": 0.5,
                 "decision": "holding",

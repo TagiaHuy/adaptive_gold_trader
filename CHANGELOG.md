@@ -19,6 +19,12 @@ All notable changes to the Adaptive Gold Trader are documented here.
   Replaced them with `data-*` attributes + a delegated click handler (no
   escaping), defaulted the API-key box to the valid `read-key`, and made
   typing / Enter trigger an immediate refresh.
+- **Trade History blank columns**: positions opened via limit orders (or
+  externally) were tracked with thin metadata, so when they closed the record
+  had no `entry_price` / `volume` / `entry_time` and the History table showed
+  blanks or a misleading `0.00`. The engine now seeds those fields from the live
+  position, and the History table renders `–` for genuinely-unknown values
+  instead of zeros.
 
 ### Changed
 - **Direction bots replace per-style bots**: the bot model is now two

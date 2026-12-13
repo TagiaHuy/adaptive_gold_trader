@@ -493,8 +493,13 @@ function renderHistory(hi){
   byId('historyBody').innerHTML=hi.slice(-100).reverse().map(h=>{
     const side=(h.direction==='buy'?'<span class="pos">BUY</span>':h.direction==='sell'?'<span class="neg">SELL</span>':esc(h.direction||''));
     const conf=h.entry_confidence!=null?Math.round(h.entry_confidence*100)+'%':'&ndash;';
-    const closed=(h.exit_time||'').slice(11,19);
-    return '<tr><td>'+esc(h.ticket)+'</td><td>'+esc(h.symbol)+'</td><td>'+side+'</td><td>'+n4(h.volume)+'</td><td>'+n2(h.entry_price)+'</td><td>'+n2(h.exit_price)+'</td><td class="'+sign(h.profit)+'">'+n2(h.profit)+'</td><td>'+esc(h.style||'')+'</td><td>'+conf+'</td><td class="muted">'+esc(h.exit_reason||'')+'</td><td class="muted">'+esc(closed)+'</td></tr>';
+    const closed=(h.exit_time||'').slice(11,19)||'&ndash;';
+    const vol=h.volume!=null?n4(h.volume):'&ndash;';
+    const ent=h.entry_price!=null?n2(h.entry_price):'&ndash;';
+    const exi=h.exit_price!=null?n2(h.exit_price):'&ndash;';
+    const sty=h.style?esc(h.style):'&ndash;';
+    const rsn=h.exit_reason?esc(h.exit_reason):'&ndash;';
+    return '<tr><td>'+esc(h.ticket)+'</td><td>'+esc(h.symbol)+'</td><td>'+side+'</td><td>'+vol+'</td><td>'+ent+'</td><td>'+exi+'</td><td class="'+sign(h.profit)+'">'+n2(h.profit)+'</td><td>'+sty+'</td><td>'+conf+'</td><td class="muted">'+rsn+'</td><td class="muted">'+closed+'</td></tr>';
   }).join('');
 }
 function renderTimeframes(tf){
