@@ -114,6 +114,13 @@ All notable changes to the Adaptive Gold Trader are documented here.
   parameters (`counter_z_score`, `counter_rsi_oversold`/`_overbought`,
   `counter_adx_veto`) are tunable per bot in Settings and feed a per-bot
   `CounterTrendStrategy` instance at signal time.
+- **Bot reasoning / "waiting for" transparency**: each bot's plan now carries a
+  `market_state` (price, spread, regime + confidence, multi-timeframe trend,
+  volatility regime, session), a `thinking` trace (market → strategies
+  considered → best signal or why none), and a plain-language `waiting_for`
+  line for every outcome (no signal, position limit, counter cooldown, risk
+  rejection, wide spread, limit resting, filled, market closed). The dashboard
+  "Trading Bots — live reasoning" card renders all of this per bot.
 
 - **Per-style trading bots**: each trading style (scalping / intraday / swing)
   is now its own bot that can be enabled/disabled independently. Added

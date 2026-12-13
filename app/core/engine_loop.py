@@ -416,15 +416,18 @@ class TradingLoop:
                 )
             except Exception as exc:
                 _LOG.warning("style bot %s failed: %s", style, exc)
-                self._state.bot_planning[style] = {
+                err_plan = {
                     "style": style,
                     "decision": "error",
                     "intent": "[%s] error: %s" % (style, exc),
                 }
+                self._enrich_plan(style, err_plan)
+                self._state.bot_planning[style] = err_plan
                 continue
             # Snapshot this bot's latest planning into its dedicated slot and
             # mirror the last bot into the legacy summary (strategy) fields.
             plan = dict(self._state.planning)
+            self._enrich_plan(style, plan)
             self._state.bot_planning[style] = plan
             self._state.strategy = {
                 "style": style,
@@ -444,6 +447,119 @@ class TradingLoop:
             1 for o in orders if str(o.get("comment", "")).startswith(style)
         )
         return count
+
+    def _enrich_plan(self, style: str, plan: dict[str, Any]) -> None:
+        """Attach a human-readable 'thinking' trace, market state and what the
+        bot is waiting for, so the dashboard can show the bot's reasoning for
+        every outcome (including the many early-return paths)."""
+        bot_cfg = self._state.bots.get(style, {})
+        mode = str(bot_cfg.get("strategy_mode", "adaptive"))
+        side = "BUY" if _BOT_DIRECTION.get(style) == TradeDirection.BUY else "SELL"
+        decision = str(plan.get("decision", "") or "waiting_for_signal")
+        intent = str(plan.get("intent", "") or "")
+        market = self._state.market or {}
+        tf_ctx = self._state.timeframe_context or {}
+
+        ups = downs = 0
+        for tf in ("M5", "H1", "H4"):
+            t = (tf_ctx.get(tf) or {}).get("trend")
+            if t == "up":
+                ups += 1
+            elif t == "down":
+                downs += 1
+        trend = "up" if ups > downs else ("down" if downs > ups else "mixed")
+
+        signals = plan.get("signals") or {}
+        best = plan.get("best_signal") or {}
+        sel = plan.get("selected_strategies") or []
+        regime = plan.get("regime")
+        regime_conf = plan.get("regime_confidence")
+        risk = plan.get("risk_assessment") or {}
+
+        plan["mode"] = mode
+        plan["side"] = side
+        plan["market_state"] = {
+            "price": market.get("bid"),
+            "spread": market.get("spread"),
+            "session": market.get("session"),
+            "trend": trend,
+            "regime": regime,
+            "regime_confidence": regime_conf,
+            "volatility_regime": best.get("volatility_regime"),
+            "volatility_percentile": best.get("volatility_percentile"),
+        }
+
+        thinking: list[str] = []
+        if market.get("bid") is not None:
+            thinking.append(
+                "Market: price %s, spread %s, session %s."
+                % (market.get("bid"), market.get("spread"), market.get("session"))
+            )
+        if regime:
+            thinking.append("Regime: %s (confidence %s)." % (regime, regime_conf))
+        thinking.append("Multi-timeframe trend: %s." % trend)
+        if sel:
+            thinking.append("Strategies considered: %s." % ", ".join(sorted(sel)))
+        if best.get("strategy"):
+            thinking.append(
+                "Best signal: %s %s (confidence %s, R:R %s)."
+                % (
+                    best.get("strategy"),
+                    str(best.get("direction", "")).upper(),
+                    best.get("confidence"),
+                    best.get("reward_risk"),
+                )
+            )
+
+        if decision == "market_closed":
+            thinking.append("Market is closed; no orders can be placed now.")
+            waiting = "Waiting for the trading session to open."
+        elif decision == "counter_cooldown":
+            thinking.append("Counter-trend mode is paused after consecutive losses.")
+            waiting = "Cooling down; counter mode resumes automatically."
+        elif decision == "style_limit":
+            thinking.append("This bot is already at its position/order limit.")
+            waiting = "Waiting for an open slot (a position/order to close) before the next entry."
+        elif decision == "spread_too_wide":
+            thinking.append("Spread is too wide relative to the stop distance.")
+            waiting = "Waiting for the spread to narrow before entering."
+        elif decision == "no_signal":
+            if mode == "counter":
+                hint = (
+                    "an extreme stretch (RSI overbought/oversold + outside the Bollinger band) "
+                    "with a reversal candle in a ranging/low-vol regime"
+                )
+            elif mode == "trend":
+                hint = "a trend-aligned pullback or breakout entry"
+            else:
+                hint = "a valid setup from any enabled strategy"
+            thinking.append("No %s signal matched all filters this bar." % side)
+            waiting = "Waiting for %s." % hint
+        elif decision == "risk_rejected":
+            reason = risk.get("rejection_reason") or "risk checks failed"
+            thinking.append("A setup was found but blocked by risk: %s." % reason)
+            waiting = "Waiting for a setup that clears risk (better R:R / smaller spread)."
+        elif decision == "executing":
+            thinking.append("Risk approved; submitting the order.")
+            waiting = "Executing now."
+        elif decision == "filled":
+            thinking.append("Order filled; now actively managing the position.")
+            waiting = "Managing the open position (SL/TP, trailing, confidence)."
+        elif decision == "limit_placed":
+            thinking.append("A limit order is resting for a better fill.")
+            waiting = "Waiting for price to pull back to the limit price."
+        elif decision == "rejected":
+            thinking.append("The broker rejected the order.")
+            waiting = "Waiting for the next valid setup."
+        elif decision == "error":
+            thinking.append("Recovered from an evaluation error; will retry next tick.")
+            waiting = "Retrying on the next loop."
+        else:
+            thinking.append("Evaluating the market for an opportunity.")
+            waiting = intent or "Waiting for a setup."
+
+        plan["thinking"] = thinking
+        plan["waiting_for"] = waiting
 
     @staticmethod
     def _order_type_name(order_type: Any) -> str:

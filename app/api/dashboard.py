@@ -185,7 +185,7 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
   <section class="card" data-card="account"><div class="card-head"><h2>Account</h2></div><div class="card-body" id="account">&ndash;</div></section>
   <section class="card" data-card="market"><div class="card-head"><h2>Market</h2></div><div class="card-body" id="market">&ndash;</div></section>
   <section class="card" data-card="strategy"><div class="card-head"><h2>Strategy</h2></div><div class="card-body" id="strategy">&ndash;</div></section>
-  <section class="card wide" data-card="bots"><div class="card-head"><h2>Trading Bots</h2></div><div class="card-body"><table><thead><tr><th>Bot</th><th>Symbol</th><th>Status</th><th>Decision</th><th>Intent</th></tr></thead><tbody id="botsBody"></tbody></table></div></section>
+  <section class="card wide" data-card="bots"><div class="card-head"><h2>Trading Bots &mdash; live reasoning</h2></div><div class="card-body" id="botsBody"></div></section>
   <section class="card wide" data-card="weights"><div class="card-head"><h2>Strategy Optimization</h2></div><div class="card-body"><table><thead><tr><th>Bot</th><th>Strategy</th><th>Trades</th><th>Win %</th><th>Profit Factor</th><th>Expectancy</th><th>Weight</th></tr></thead><tbody id="weightsBody"></tbody></table></div></section>
   <section class="card wide" data-card="mechanisms"><div class="card-head"><h2>Per-Bot Mechanisms</h2></div><div class="card-body"><table><thead><tr><th>Bot</th><th>Type</th><th>Mechanism</th><th>Trades</th><th>Win %</th><th>Expectancy</th><th>Active</th></tr></thead><tbody id="mechBody"></tbody></table></div></section>
   <section class="card" data-card="risk"><div class="card-head"><h2>Risk</h2></div><div class="card-body" id="risk">&ndash;</div></section>
@@ -427,14 +427,28 @@ function renderWeights(ws){
   byId('weightsBody').innerHTML = rows.length ? rows.join('') : '<tr><td colspan="7" class="muted">No closed trades yet — all weights neutral (50%)</td></tr>';
 }
 function renderBots(bots){
-  if(!bots||!bots.length){byId('botsBody').innerHTML='<tr><td colspan="5" class="muted">No bots loaded</td></tr>';return;}
+  if(!bots||!bots.length){byId('botsBody').innerHTML='<div class="muted">No bots loaded</div>';return;}
   byId('botsBody').innerHTML=bots.map(b=>{
     const p=b.planning||{};
+    const ms=p.market_state||{};
     const status=b.enabled?pill('ON','green'):pill('OFF','muted');
     const decision=p.decision||'idle';
-    const tone={filled:'green',executing:'amber',limit_placed:'violet',risk_rejected:'red',rejected:'red',market_closed:'amber',spread_too_wide:'amber',no_signal:'muted',waiting_for_signal:'muted',style_limit:'muted',error:'red'}[decision]||'muted';
-    const intent=p.intent||'—';
-    return '<tr><td style="font-weight:650;text-transform:capitalize">'+esc(b.style)+'</td><td>'+esc(b.symbol||'')+'</td><td>'+status+'</td><td>'+pill(decision,tone)+'</td><td style="white-space:normal">'+esc(intent)+'</td></tr>';
+    const tone={filled:'green',executing:'amber',limit_placed:'violet',risk_rejected:'red',rejected:'red',market_closed:'amber',spread_too_wide:'amber',no_signal:'muted',waiting_for_signal:'muted',style_limit:'muted',counter_cooldown:'amber',error:'red'}[decision]||'muted';
+    const metrics=[];
+    if(ms.price!=null)metrics.push('price '+n2(ms.price));
+    if(ms.spread!=null)metrics.push('spread '+esc(ms.spread));
+    if(ms.regime)metrics.push('regime '+esc(ms.regime)+(ms.regime_confidence!=null?(' ('+Math.round(Number(ms.regime_confidence)*100)+'%)'):''));
+    metrics.push('trend '+esc(ms.trend||'–'));
+    if(ms.volatility_regime)metrics.push('vol '+esc(ms.volatility_regime));
+    if(ms.session)metrics.push('session '+esc(ms.session));
+    const thinking=(p.thinking||[]).map(t=>'<li>'+esc(t)+'</li>').join('');
+    const waiting=esc(p.waiting_for||p.intent||'—');
+    return '<div style="padding:10px 0;border-bottom:1px solid var(--border)">'
+      +'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><b style="text-transform:capitalize">'+esc(b.style)+'</b> '+status+' <span class="muted">'+esc(b.symbol||'')+'</span> <span class="muted">mode '+esc(p.mode||'adaptive')+'</span> '+pill(decision,tone)+'</div>'
+      +'<div class="muted" style="font-size:11px;margin:4px 0">'+esc(metrics.join(' · '))+'</div>'
+      +'<div style="margin:2px 0 4px"><span class="muted">waiting for:</span> '+waiting+'</div>'
+      +'<ul style="margin:0 0 0 16px;padding:0;font-size:12px;color:var(--muted)">'+(thinking||'<li>–</li>')+'</ul>'
+      +'</div>';
   }).join('');
 }
 function renderRisk(rk){
