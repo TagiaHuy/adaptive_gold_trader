@@ -7,6 +7,7 @@ be imported on Linux / CI without the package installed.
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from datetime import UTC, datetime, timedelta
@@ -26,6 +27,8 @@ from app.execution.types import (
     FillingMode,
     OrderRequest,
 )
+
+_LOG = logging.getLogger("adaptive_gold_trader")
 
 
 def _mt5():
@@ -515,13 +518,33 @@ class MT5Adapter(BaseBroker):
             "price": price,
             "deviation": self._deviation,
             "magic": self._magic,
+            "type_filling": self._filling_for(pos.symbol),
             "comment": "adaptive_gold_trader_close",
         }
         result = mt5.order_send(request)
-        return (
+        ok = (
             result is not None
             and result.retcode == _mt5_const("TRADE_RETCODE_DONE")
         )
+        if not ok:
+            _LOG.warning(
+                "close_position %s failed: retcode=%s comment=%s",
+                ticket,
+                getattr(result, "retcode", None) if result is not None else "none",
+                getattr(result, "comment", None) if result is not None else "no result",
+            )
+        return ok
+
+    def _filling_for(self, symbol: str):
+        """Pick a filling mode the symbol actually supports (FOK/IOC/RETURN)."""
+        mt5 = _mt5()
+        info = mt5.symbol_info(symbol)
+        mask = int(getattr(info, "filling_mode", 0) or 0) if info is not None else 0
+        if mask & 2:  # SYMBOL_FILLING_IOC
+            return _mt5_const("ORDER_FILLING_IOC")
+        if mask & 1:  # SYMBOL_FILLING_FOK
+            return _mt5_const("ORDER_FILLING_FOK")
+        return _mt5_const("ORDER_FILLING_RETURN")
 
     # ------------------------------------------------------------------
     # History

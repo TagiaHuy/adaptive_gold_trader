@@ -34,6 +34,20 @@ All notable changes to the Adaptive Gold Trader are documented here.
   computed for all positions regardless of management**, and the Manage column
   shows `off` when protection is disabled for the bot or the chosen action
   (`hold` / `breakeven` / `trail` / `lock` / `extend_tp` …) when it is enabled.
+- **Sharper, more reliable confidence engine + automatic low-confidence exits**:
+  confidence is now built from **R-normalised P&L** (`tanh`, so ±1R maps to ≈0.93
+  / 0.07 instead of a near-flat line), **strength-weighted multi-timeframe trend**
+  (sign × move size, each position using *its own symbol's* context),
+  direction-aligned forecast and a spread penalty — then **EMA-smoothed** and
+  gated by **confirmation streaks** (2 ticks), so a single noisy tick can't force
+  an exit. The low gate widens for trades at/below −0.35R (cut the loss sooner)
+  or above +0.25R (bank the profit sooner). When confidence collapses the trade
+  is closed automatically — banking profit (`confidence_take_profit`) if in the
+  money or cutting the loss (`confidence_stop_loss`) if not — and a
+  **give-back guard** (`profit_giveback`) closes a ≥0.8R winner that retraces past
+  half its peak. Failed closes retry with backoff, and the tracking record is kept
+  until the broker confirms, so the exit is still journalled with its
+  forecast/management context.
 - **Counter mode sat idle during trends**: in `counter` mode the selector only
   offered `CounterTrendStrategy`, which is regime-gated to ranging/low-vol — so
   a trending market produced *no strategies → no signals* indefinitely. Counter

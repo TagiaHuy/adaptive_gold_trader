@@ -495,14 +495,17 @@ function renderPositions(po){
   byId('positionsBody').innerHTML=po.map(p=>{
     const c=p.confidence!=null?Number(p.confidence):null;
     const d=p.confidence_decision||'';
+    const lo=p.exit_low!=null?Number(p.exit_low):0.30;
+    const hi=p.tp_high!=null?Number(p.tp_high):0.80;
     let confCell='<span class="muted">–</span>';
     if(c!=null){
       const cls=c>=0.7?'pos':c>=0.3?'':'neg';
       const bar=c>=0.7?'#2fd68f':c>=0.3?'#ffc14d':'#ff6b6b';
       let tag='';
-      if(d==='exit_failed'){tag='<span class="neg" style="font-size:10px">exit failed</span>';}
-      else if(c>=0.85){tag='<span class="pos" style="font-size:10px">take profit</span>';}
-      else if(c<0.3){tag='<span class="neg" style="font-size:10px">stop loss</span>';}
+      if(d==='exit_failed'){tag='<span class="neg" style="font-size:10px">retrying</span>';}
+      else if(d==='exit_requested'){tag='<span class="muted" style="font-size:10px">closing</span>';}
+      else if(c>=hi){tag='<span class="pos" style="font-size:10px">take profit</span>';}
+      else if(c<=lo){tag='<span class="neg" style="font-size:10px">stop loss</span>';}
       confCell='<div style="min-width:76px;max-width:120px">'
         +'<div style="display:flex;justify-content:space-between;gap:6px;align-items:baseline"><span class="'+cls+'">'+Math.round(c*100)+'%</span>'+tag+'</div>'
         +'<div style="height:5px;background:var(--border);border-radius:3px;margin-top:4px;overflow:hidden"><div style="height:5px;width:'+Math.round(c*100)+'%;background:'+bar+';border-radius:3px"></div></div>'

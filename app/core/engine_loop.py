@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -70,10 +71,22 @@ _PENDING_TIMES_PATH = os.path.join("data", "pending_times.json")
 # thresholds. Each bot can pick its own; the loop self-tunes the choice over
 # time from that bot's trade history.
 _CONFIDENCE_MECHANISMS: dict[str, dict[str, float]] = {
-    "balanced": {"entry": 0.35, "trend": 0.25, "profit": 0.20, "prediction": 0.20, "exit_low": 0.30, "tp_high": 0.85},
-    "trend":    {"entry": 0.20, "trend": 0.45, "profit": 0.15, "prediction": 0.20, "exit_low": 0.32, "tp_high": 0.88},
-    "momentum": {"entry": 0.30, "trend": 0.20, "profit": 0.30, "prediction": 0.20, "exit_low": 0.30, "tp_high": 0.82},
-    "forecast": {"entry": 0.25, "trend": 0.20, "profit": 0.15, "prediction": 0.40, "exit_low": 0.28, "tp_high": 0.85},
+    "balanced":  {"entry": 0.30, "trend": 0.30, "profit": 0.25, "prediction": 0.15,
+                  "exit_low": 0.30, "tp_high": 0.80, "ema_alpha": 0.45,
+                  "exit_confirmations": 2, "tp_confirmations": 2, "tp_min_r": 0.5,
+                  "giveback_min_r": 0.8, "giveback_ratio": 0.5, "stale_seconds": 0},
+    "trend":     {"entry": 0.15, "trend": 0.50, "profit": 0.20, "prediction": 0.15,
+                  "exit_low": 0.31, "tp_high": 0.82, "ema_alpha": 0.40,
+                  "exit_confirmations": 2, "tp_confirmations": 2, "tp_min_r": 0.6,
+                  "giveback_min_r": 0.9, "giveback_ratio": 0.5, "stale_seconds": 0},
+    "momentum":  {"entry": 0.20, "trend": 0.20, "profit": 0.40, "prediction": 0.20,
+                  "exit_low": 0.30, "tp_high": 0.78, "ema_alpha": 0.50,
+                  "exit_confirmations": 2, "tp_confirmations": 2, "tp_min_r": 0.4,
+                  "giveback_min_r": 0.7, "giveback_ratio": 0.5, "stale_seconds": 0},
+    "forecast":  {"entry": 0.20, "trend": 0.20, "profit": 0.15, "prediction": 0.45,
+                  "exit_low": 0.28, "tp_high": 0.80, "ema_alpha": 0.40,
+                  "exit_confirmations": 2, "tp_confirmations": 2, "tp_min_r": 0.5,
+                  "giveback_min_r": 0.8, "giveback_ratio": 0.6, "stale_seconds": 0},
 }
 # Per-bot price-forecast mechanisms: weights over the EMA/RSI/MACD/momentum
 # inputs plus a directional threshold and an ATR move multiplier.
@@ -299,6 +312,9 @@ class TradingLoop:
                     entry["confidence_decision"] = cf.get("decision", "holding")
                     entry["mgmt_action"] = cf.get("mgmt_action")
                     entry["mgmt_reason"] = cf.get("mgmt_reason")
+                    entry["exit_low"] = cf.get("exit_low")
+                    entry["tp_high"] = cf.get("tp_high")
+                    entry["r_multiple"] = cf.get("r_multiple")
                 pred = self._trade_prediction.get(int(p.get("ticket", 0)))
                 if pred is not None:
                     entry["forecast_direction"] = pred.get("direction", "flat")
@@ -1866,7 +1882,11 @@ class TradingLoop:
         cur_sl = float(current_sl) if current_sl else None
         cur_tp = float(current_tp) if current_tp else None
         conf = self._seed_trade_confidence(pos)
-        tf_ctx = self._state.timeframe_context or {}
+        tf_ctx = (
+            (self._state.timeframe_contexts or {}).get(self._symbol)
+            or self._state.timeframe_context
+            or {}
+        )
 
         # Volatility regime governs trail/lock widths.
         vol_mult = 1.0
@@ -2174,7 +2194,11 @@ class TradingLoop:
         positions = self._broker.get_positions(self._symbol)
         if not positions:
             return
-        tf_ctx = self._state.timeframe_context or {}
+        tf_ctx = (
+            (self._state.timeframe_contexts or {}).get(self._symbol)
+            or self._state.timeframe_context
+            or {}
+        )
         for pos in positions:
             try:
                 self._update_one_position_confidence(pos, tick, tf_ctx)
@@ -2187,12 +2211,16 @@ class TradingLoop:
         tick: Any,
         tf_ctx: dict[str, Any],
     ) -> None:
-        """Compute the current confidence for one position and decide an exit.
+        """Recompute the smoothed confidence for one position and act on it.
 
-        Confidence blends the signal's entry confidence, current trend
-        alignment and unrealised P/L, then:
-          * current < _CONF_EXIT_LOW  -> close (confidence stop-loss)
-          * current >= _CONF_TP_HIGH and in profit -> close (take profit)
+        Confidence blends the entry confidence, strength-weighted multi-timeframe
+        trend alignment, R-normalised P&L and the direction-aligned forecast
+        (minus a spread penalty), then EMA-smooths it. Exits require confirmation
+        streaks so a single noisy tick cannot force a trade out:
+          * smoothed confidence <= exit_low for N ticks -> close (bank profit if
+            in the money -> confidence_take_profit, otherwise confidence_stop_loss)
+          * smoothed confidence >= tp_high for N ticks and >= tp_min_r -> close
+          * a >= giveback_min_r winner retraces past giveback_ratio -> profit_giveback
         """
         ticket = int(pos.get("ticket", 0))
         if ticket == 0:
@@ -2201,8 +2229,14 @@ class TradingLoop:
         if not conf:
             return
 
-        if conf.get("decision") == "exit_failed":
-            return  # close already attempted; rely on the hard SL/TP
+        decision = conf.get("decision")
+        if decision == "exit_requested":
+            return  # close sent; wait for the broker to drop the position
+        if decision == "exit_failed":
+            last = float(conf.get("exit_last_attempt") or 0.0)
+            if time.time() - last < 5.0:
+                return  # short backoff before retrying the close
+            conf["decision"] = "holding"
 
         entry_conf = float(conf.get("entry_confidence", 0.5))
         entry = float(pos.get("price_open", 0.0))
@@ -2216,10 +2250,8 @@ class TradingLoop:
 
         sl = conf.get("stop_loss")
         stop_distance = abs(entry - float(sl)) if sl else 0.0
-        if stop_distance > 0:
-            profit_score = max(0.0, min(1.0, 0.5 + 0.5 * (pnl_price / stop_distance)))
-        else:
-            profit_score = 0.5
+        risk = stop_distance if stop_distance > 0 else 0.0
+        r_multiple = (pnl_price / risk) if risk > 0 else None
 
         trend_score = self._trend_alignment(tf_ctx, direction)
         pred = self._trade_prediction.get(ticket) or {}
@@ -2237,65 +2269,162 @@ class TradingLoop:
             conf_mech_name = "balanced"
         cm = _CONFIDENCE_MECHANISMS[conf_mech_name]
         conf["confidence_mechanism"] = conf_mech_name
-        w_ent = cm["entry"]
-        w_trend = cm["trend"]
-        w_profit = cm["profit"]
-        w_pred = cm["prediction"]
-        wsum = (w_ent + w_trend + w_profit + w_pred) or 1.0
-        current = max(
-            0.0,
-            min(
-                1.0,
-                (
-                    w_ent * entry_conf
-                    + w_trend * trend_score
-                    + w_profit * profit_score
-                    + w_pred * prediction_score
-                ) / wsum,
-            ),
-        )
+        exit_low = float(cm.get("exit_low", _CONF_EXIT_LOW))
+        tp_high = float(cm.get("tp_high", _CONF_TP_HIGH))
+        conf["exit_low"] = exit_low
+        conf["tp_high"] = tp_high
 
-        conf["current_confidence"] = round(current, 4)
+        # --- components (0..1, 0.5 = neutral) -------------------------------
+        # P/L is measured in R and squashed with tanh so it actually spans the
+        # range:  +1R ≈ 0.93, 0R = 0.50,  -1R ≈ 0.07 (instead of a flat line).
+        if r_multiple is not None:
+            profit_score = 0.5 + 0.5 * math.tanh(r_multiple / 0.8)
+        else:
+            profit_score = 0.5
+
+        # Wide spread relative to the stop = slippage risk; shave the score.
+        try:
+            spread = max(0.0, float(tick.ask) - float(tick.bid))
+        except (TypeError, ValueError):
+            spread = 0.0
+        base_risk = risk if risk > 0 else max(spread, 1e-9)
+        spread_penalty = 0.0
+        if base_risk > 0 and spread > 0:
+            ratio = spread / base_risk
+            if ratio > 0.05:
+                spread_penalty = min(0.10, (ratio - 0.05) * 0.8)
+
+        w_ent = float(cm.get("entry", 0.30))
+        w_trend = float(cm.get("trend", 0.30))
+        w_profit = float(cm.get("profit", 0.25))
+        w_pred = float(cm.get("prediction", 0.15))
+        wsum = (w_ent + w_trend + w_profit + w_pred) or 1.0
+        raw = (
+            w_ent * entry_conf
+            + w_trend * trend_score
+            + w_profit * profit_score
+            + w_pred * prediction_score
+        ) / wsum
+        raw = max(0.0, min(1.0, raw - spread_penalty))
+
+        # Exponential smoothing kills single-tick noise / whipsaw.
+        alpha = float(cm.get("ema_alpha", 0.45))
+        alpha = max(0.05, min(1.0, alpha))
+        prev_ema = conf.get("confidence_ema")
+        ema = raw if prev_ema is None else (alpha * raw + (1.0 - alpha) * float(prev_ema))
+        ema = max(0.0, min(1.0, ema))
+
+        # Track the best R excursion for the give-back guard.
+        peak_r = conf.get("peak_r")
+        if r_multiple is not None:
+            peak_r = r_multiple if peak_r is None else max(float(peak_r), r_multiple)
+            conf["peak_r"] = round(float(peak_r), 4)
+
+        # Confirmation streaks (hysteresis): one tick can never force an exit.
+        # The low gate widens slightly for trades that are clearly losing (cut
+        # the loss sooner) or already in profit (bank it sooner).
+        low_floor = exit_low
+        if r_multiple is not None:
+            if r_multiple <= -0.35:
+                low_floor = exit_low + 0.08
+            elif r_multiple >= 0.25:
+                low_floor = exit_low + 0.05
+        low_trigger = ema <= low_floor
+        low_streak = int(conf.get("low_streak", 0)) + 1 if low_trigger else 0
+        tp_streak = int(conf.get("tp_streak", 0)) + 1 if ema >= tp_high else 0
+        conf["low_streak"] = low_streak
+        conf["low_floor"] = round(low_floor, 4)
+        conf["tp_streak"] = tp_streak
+        conf["confidence_ema"] = round(ema, 4)
+        conf["current_confidence"] = round(ema, 4)
         conf["trend_score"] = round(trend_score, 4)
         conf["profit_score"] = round(profit_score, 4)
         conf["prediction_score"] = round(prediction_score, 4)
         conf["pnl_price"] = round(pnl_price, 2)
+        if r_multiple is not None:
+            conf["r_multiple"] = round(r_multiple, 4)
 
-        if current < float(cm["exit_low"]):
-            self._exit_position(ticket, "confidence_stop_loss")
+        # --- exit rules ------------------------------------------------------
+        exit_confirmations = max(1, int(cm.get("exit_confirmations", 2)))
+        if low_streak >= exit_confirmations:
+            # Confidence collapsed: bank profit if we're up, cut the loss if not.
+            reason = "confidence_take_profit" if pnl_price > 0 else "confidence_stop_loss"
+            self._exit_position(ticket, reason, conf)
             return
-        if current >= float(cm["tp_high"]) and profit_score >= 0.70:
-            self._exit_position(ticket, "confidence_take_profit")
+
+        tp_confirmations = max(1, int(cm.get("tp_confirmations", 2)))
+        tp_min_r = float(cm.get("tp_min_r", 0.5))
+        if tp_streak >= tp_confirmations and (
+            r_multiple is None or r_multiple >= tp_min_r
+        ):
+            self._exit_position(ticket, "confidence_take_profit", conf)
             return
+
+        # Profit give-back: we were up nicely, momentum faded -> protect it.
+        giveback_min_r = float(cm.get("giveback_min_r", 0.8))
+        giveback_ratio = float(cm.get("giveback_ratio", 0.5))
+        if (
+            r_multiple is not None
+            and peak_r is not None
+            and float(peak_r) >= giveback_min_r
+            and r_multiple <= float(peak_r) - max(0.3, giveback_ratio * float(peak_r))
+        ):
+            self._exit_position(ticket, "profit_giveback", conf)
+            return
+
         conf["decision"] = "holding"
 
     def _trend_alignment(self, tf_ctx: dict[str, Any], direction: int) -> float:
-        """0..1 alignment of a position direction with the multi-TF trend."""
+        """0..1 alignment of a position direction with the multi-TF trend.
+
+        Each timeframe contributes its trend *sign* scaled by the size of its
+        move (``change_pct``), so a strong aligned trend scores near 1.0 while a
+        flat/choppy one sits near 0.5 — far more reliable than sign alone.
+        """
         weighted = 0.0
         total = 0.0
-        for tf, weight in (("M5", 1.0), ("H1", 2.0), ("H4", 2.0)):
-            trend = tf_ctx.get(tf, {}).get("trend")
+        for tf, weight in (("M5", 1.0), ("M15", 1.5), ("H1", 2.0), ("H4", 2.0)):
+            cell = tf_ctx.get(tf) or {}
+            trend = cell.get("trend")
             score = 1.0 if trend == "up" else (-1.0 if trend == "down" else 0.0)
-            weighted += weight * score
+            try:
+                change = abs(float(cell.get("change_pct") or 0.0))
+            except (TypeError, ValueError):
+                change = 0.0
+            strength = min(1.0, change / 0.25)  # a 0.25% move = full strength
+            weighted += weight * score * strength
             total += weight
         average = weighted / total if total else 0.0
         dot = max(-1.0, min(1.0, direction * average))
         return 0.5 + 0.5 * dot
 
-    def _exit_position(self, ticket: int, reason: str) -> None:
-        """Close a position and record the confidence-driven exit."""
+    def _exit_position(self, ticket: int, reason: str, conf: dict[str, Any] | None = None) -> None:
+        """Close a position for a confidence reason and record the attempt.
+
+        The tracking record is intentionally kept on success: ``_detect_closed_trades``
+        removes it once the broker no longer lists the position, which also writes
+        the closed-trade journal entry (with forecast/mgmt context).
+        """
+        record = conf if conf is not None else self._trade_confidence.get(ticket)
+        now = time.time()
+        if record is not None:
+            last = float(record.get("exit_last_attempt") or 0.0)
+            if record.get("decision") in {"exit_requested", "exit_failed"} and now - last < 5.0:
+                return
+            record["exit_last_attempt"] = now
         ok = self._broker.close_position(ticket)
         if ok:
             self._state.add_log(
                 "info",
                 "confidence exit: %s (ticket %s)" % (reason, ticket),
             )
-            self._trade_confidence.pop(ticket, None)
+            if record is not None:
+                record["decision"] = "exit_requested"
+                record["exit_reason"] = reason
         else:
             _LOG.warning("failed to close position %s (%s)", ticket, reason)
-            conf = self._trade_confidence.get(ticket)
-            if conf:
-                conf["decision"] = "exit_failed"
+            if record is not None:
+                record["decision"] = "exit_failed"
 
     # ------------------------------------------------------------------
     # Trade journal (record every closed order for backtesting)
