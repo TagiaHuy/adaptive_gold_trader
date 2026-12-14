@@ -157,6 +157,11 @@ class TradingLoop:
         # Counter-trend kill-switch: per-bot consecutive-loss streak + cooldown.
         self._counter_streak: dict[str, int] = {}
         self._counter_cooldown_until: dict[str, float] = {}
+        # Monotonic timestamps of the last order submission per (symbol, style).
+        # Used to (a) suppress duplicate re-entries while a just-sent order has
+        # not yet appeared in the broker's positions/pending list, and (b) stop
+        # the same signal firing again on the very next tick.
+        self._entry_block: dict[tuple[str, str], float] = {}
 
         self._running = False
         self._thread: threading.Thread | None = None
@@ -538,15 +543,43 @@ class TradingLoop:
             }
 
     def _count_positions_by_style(self, style: str) -> int:
-        """Count open positions + pending orders tagged with the given style."""
-        positions = self._broker.get_positions(self._symbol)
-        count = sum(
-            1 for p in positions if str(p.get("comment", "")).startswith(style)
-        )
-        orders = self._broker.get_pending_orders(self._symbol)
-        count += sum(
-            1 for o in orders if str(o.get("comment", "")).startswith(style)
-        )
+        """Count open positions + pending orders for this bot's direction.
+
+        Counting by *direction* (not by the order comment) is deliberate: the
+        broker position/order comment can be empty, truncated or rewritten, so
+        a comment-prefix match silently reads 0 and lets the bot stack duplicate
+        orders past ``max_orders``. Each bot only ever trades one direction
+        (``buy`` -> BUY, ``sell`` -> SELL), so counting every position and
+        pending order of that direction for the active symbol is the robust
+        way to enforce the limit.
+
+        MT5 codes: position type 0=BUY, 1=SELL; pending order types are
+        2=buy_limit, 3=sell_limit, 4=buy_stop, 5=sell_stop (even=buy, odd=sell).
+        """
+        want_buy = _BOT_DIRECTION.get(style) == TradeDirection.BUY
+        try:
+            positions = self._broker.get_positions(self._symbol)
+        except Exception:
+            positions = []
+        count = 0
+        for p in positions:
+            try:
+                pos_type = int(p.get("type", -1))
+            except (TypeError, ValueError):
+                continue
+            if (pos_type == 0) == want_buy:
+                count += 1
+        try:
+            orders = self._broker.get_pending_orders(self._symbol)
+        except Exception:
+            orders = []
+        for o in orders:
+            try:
+                order_type = int(o.get("type", -1))
+            except (TypeError, ValueError):
+                continue
+            if (order_type % 2 == 0) == want_buy:
+                count += 1
         return count
 
     def _enrich_plan(self, style: str, plan: dict[str, Any]) -> None:
@@ -623,6 +656,9 @@ class TradingLoop:
         elif decision == "style_limit":
             thinking.append("This bot is already at its position/order limit.")
             waiting = "Waiting for an open slot (a position/order to close) before the next entry."
+        elif decision == "entry_cooldown":
+            thinking.append("An order was just submitted for this symbol; entry is paused briefly to avoid duplicate orders.")
+            waiting = "Cooling down after the last entry before considering another order."
         elif decision == "spread_too_wide":
             thinking.append("Spread is too wide relative to the stop distance.")
             waiting = "Waiting for the spread to narrow before entering."
@@ -1180,6 +1216,20 @@ class TradingLoop:
                 "intent": f"[{style}] at position limit ({open_count}/{limit}). Skipping.",
             }
             return
+        cooldown = float(bot_cfg.get("entry_cooldown_seconds", 5.0) or 0.0)
+        last_entry = self._entry_block.get((self._symbol, style), 0.0)
+        if cooldown > 0 and (time.time() - last_entry) < cooldown:
+            remaining = cooldown - (time.time() - last_entry)
+            self._state.planning = {
+                "timestamp": datetime.now(UTC).isoformat(),
+                "style": style,
+                "decision": "entry_cooldown",
+                "intent": (
+                    f"[{style}] recent entry — cooling down ({remaining:.0f}s left) "
+                    "to avoid duplicate orders."
+                ),
+            }
+            return
 
         mt5 = __import__("MetaTrader5")
         tf_map = {
@@ -1525,6 +1575,12 @@ class TradingLoop:
                 market_bid=tick.bid,
                 market_ask=tick.ask,
             )
+        status_low = str(result.status).lower()
+        # Any non-rejected submission locks the (symbol, style) entry path for a
+        # short cooldown, covering the gap before the order/position shows up in
+        # the broker snapshot and preventing duplicate re-entries on the next tick.
+        if status_low not in {"rejected", "error", "failed", "market_closed"}:
+            self._entry_block[(self._symbol, style)] = time.time()
         reason_text = str(result.reason or "")
         market_closed = "market" in reason_text.lower() and "closed" in reason_text.lower()
         if market_closed:

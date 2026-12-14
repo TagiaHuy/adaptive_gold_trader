@@ -48,6 +48,7 @@ class EngineState:
                 "limit_order_offset": 1.0,
                 "limit_order_timeout_seconds": 900,
                 "limit_order_cancel_stale": True,
+                "entry_cooldown_seconds": 5.0,
                 "confidence_mechanism": "balanced",
                 "forecast_mechanism": "balanced",
                 "auto_optimize_mechanisms": True,
@@ -74,6 +75,7 @@ class EngineState:
                 "limit_order_offset": 1.0,
                 "limit_order_timeout_seconds": 900,
                 "limit_order_cancel_stale": True,
+                "entry_cooldown_seconds": 5.0,
                 "confidence_mechanism": "balanced",
                 "forecast_mechanism": "balanced",
                 "auto_optimize_mechanisms": True,
@@ -212,6 +214,7 @@ class EngineState:
                         "symbol": sym,
                         "enabled": bool(cfg.get("enabled", False)),
                         "max_orders": int(cfg.get("max_orders", 2)),
+                        "entry_cooldown_seconds": float(cfg.get("entry_cooldown_seconds", 5.0)),
                         "confidence_mechanism": cfg.get("confidence_mechanism", "balanced"),
                         "forecast_mechanism": cfg.get("forecast_mechanism", "balanced"),
                         "auto_optimize_mechanisms": bool(cfg.get("auto_optimize_mechanisms", True)),
@@ -318,6 +321,9 @@ class EngineState:
                 timeout = value.get("limit_order_timeout_seconds")
                 if isinstance(timeout, (int, float)):
                     entry["limit_order_timeout_seconds"] = max(0.0, float(timeout))
+                cd = value.get("entry_cooldown_seconds")
+                if isinstance(cd, (int, float)):
+                    entry["entry_cooldown_seconds"] = max(0.0, float(cd))
                 for f in ("breakeven_points", "trailing_start_points", "trailing_distance", "limit_order_offset"):
                     v = value.get(f)
                     if isinstance(v, (int, float)):

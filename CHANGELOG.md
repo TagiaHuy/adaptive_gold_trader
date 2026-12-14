@@ -155,6 +155,14 @@ All notable changes to the Adaptive Gold Trader are documented here.
   bid/ask/spread/session per symbol, and the "Trading Bots" card shows one row
   per (symbol, bot). `GET /api/markets` exposes the live per-symbol quotes.
   Single-symbol setups remain unchanged (universe defaults to the primary symbol).
+- **Duplicate-order protection**: the per-bot order limit is now enforced by
+  counting open positions and pending orders **by direction** (BUY for the buy
+  bot, SELL for the sell bot) instead of by the broker's order comment — which
+  could be blank or rewritten and let the bot stack extra entries past
+  `max_orders`. A short, configurable **entry cooldown**
+  (`entry_cooldown_seconds`, default 5s, editable per bot) also blocks re-entry
+  while a just-submitted order has not yet appeared in the broker snapshot, so a
+  single signal can no longer produce multiple orders on consecutive ticks.
 
 - **Per-style trading bots**: each trading style (scalping / intraday / swing)
   is now its own bot that can be enabled/disabled independently. Added
