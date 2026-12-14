@@ -160,11 +160,12 @@ class TradingLoop:
         # Counter-trend kill-switch: per-bot consecutive-loss streak + cooldown.
         self._counter_streak: dict[str, int] = {}
         self._counter_cooldown_until: dict[str, float] = {}
-        # Monotonic timestamps of the last order submission per (symbol, style).
-        # Used to (a) suppress duplicate re-entries while a just-sent order has
-        # not yet appeared in the broker's positions/pending list, and (b) stop
-        # the same signal firing again on the very next tick.
-        self._entry_block: dict[tuple[str, str], float] = {}
+        # Wall-clock timestamp of the last accepted order per *bot* (style).
+        # A single trade bot (buy or sell) spaces its own orders on every symbol
+        # by ``entry_cooldown_seconds``; the other bot has its own timer and is
+        # never blocked by it. Also covers the brief window before a just-sent
+        # order appears in the broker's positions/pending list.
+        self._bot_last_entry: dict[str, float] = {}
 
         self._running = False
         self._thread: threading.Thread | None = None
@@ -590,6 +591,23 @@ class TradingLoop:
             if (order_type % 2 == 0) == want_buy:
                 count += 1
         return count
+
+    def _entry_cooldown_remaining(self, style: str, bot_cfg: dict[str, Any]) -> float:
+        """Seconds left before this bot may place its next order (0 = ready).
+
+        The delay is per bot (buy / sell) and applies across *every* symbol, so a
+        bot trading a multi-symbol universe cannot place two orders in quick
+        succession, while its sibling bot keeps its own independent timer.
+        """
+        try:
+            delay = float(bot_cfg.get("entry_cooldown_seconds", 30.0) or 0.0)
+        except (TypeError, ValueError):
+            delay = 0.0
+        if delay <= 0:
+            return 0.0
+        last = self._bot_last_entry.get(style, 0.0)
+        remaining = delay - (time.time() - last)
+        return remaining if remaining > 0 else 0.0
 
     def _enrich_plan(self, style: str, plan: dict[str, Any]) -> None:
         """Attach a human-readable 'thinking' trace, market state and what the
@@ -1285,17 +1303,15 @@ class TradingLoop:
                 "intent": f"[{style}] at position limit ({open_count}/{limit}). Skipping.",
             }
             return
-        cooldown = float(bot_cfg.get("entry_cooldown_seconds", 5.0) or 0.0)
-        last_entry = self._entry_block.get((self._symbol, style), 0.0)
-        if cooldown > 0 and (time.time() - last_entry) < cooldown:
-            remaining = cooldown - (time.time() - last_entry)
+        remaining = self._entry_cooldown_remaining(style, bot_cfg)
+        if remaining > 0:
             self._state.planning = {
                 "timestamp": datetime.now(UTC).isoformat(),
                 "style": style,
                 "decision": "entry_cooldown",
                 "intent": (
-                    f"[{style}] recent entry — cooling down ({remaining:.0f}s left) "
-                    "to avoid duplicate orders."
+                    f"[{style}] order delay active ({remaining:.0f}s left) — "
+                    "spacing this bot's orders to avoid similar/duplicate entries."
                 ),
             }
             return
@@ -1645,11 +1661,13 @@ class TradingLoop:
                 market_ask=tick.ask,
             )
         status_low = str(result.status).lower()
-        # Any non-rejected submission locks the (symbol, style) entry path for a
-        # short cooldown, covering the gap before the order/position shows up in
-        # the broker snapshot and preventing duplicate re-entries on the next tick.
+        # Any non-rejected submission starts this bot's order delay. The timer is
+        # per bot (buy / sell), shared across every symbol the bot trades, so one
+        # bot never fires two near-simultaneous orders while the other bot is
+        # unaffected. It also covers the gap before the order shows up in the
+        # broker snapshot.
         if status_low not in {"rejected", "error", "failed", "market_closed"}:
-            self._entry_block[(self._symbol, style)] = time.time()
+            self._bot_last_entry[style] = time.time()
         reason_text = str(result.reason or "")
         market_closed = "market" in reason_text.lower() and "closed" in reason_text.lower()
         if market_closed:
