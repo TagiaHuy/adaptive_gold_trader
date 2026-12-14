@@ -61,6 +61,9 @@ _STYLE_MAP = {
     "sell": TradingStyle.ADAPTIVE,
 }
 _BOT_DIRECTION = {"buy": TradeDirection.BUY, "sell": TradeDirection.SELL}
+# Persisted placement times for resting limit orders, so the dashboard "Age"
+# column keeps counting across engine restarts instead of resetting to 0.
+_PENDING_TIMES_PATH = os.path.join("data", "pending_times.json")
 
 # Per-bot confidence mechanisms: weights over the four confidence components
 # (entry / trend / profit / prediction) plus the confidence-based exit
@@ -153,7 +156,7 @@ class TradingLoop:
         # Per-bot, per-strategy performance weights learned from trade history.
         self._strategy_stats: dict[str, dict[str, dict[str, Any]]] = {}
         # Live tracking of placed limit orders (ticket -> placement metadata).
-        self._pending_limits: dict[str, dict[str, Any]] = {}
+        self._pending_limits: dict[str, dict[str, Any]] = self._load_pending_times()
         # Counter-trend kill-switch: per-bot consecutive-loss streak + cooldown.
         self._counter_streak: dict[str, int] = {}
         self._counter_cooldown_until: dict[str, float] = {}
@@ -253,6 +256,7 @@ class TradingLoop:
 
         # Per-symbol ticks, markets and positions (aggregate across the universe).
         positions_out: list[dict[str, Any]] = []
+        broker_positions_all: list[dict[str, Any]] = []
         markets: dict[str, dict[str, Any]] = {}
         self._ticks = {}
         for sym in self._symbols:
@@ -275,8 +279,10 @@ class TradingLoop:
                 broker_positions = self._broker.get_positions(sym)
             except Exception:
                 broker_positions = []
-            # Record any positions that closed since the last tick (before pruning).
-            self._detect_closed_trades(broker_positions)
+            # Aggregate across symbols; closed-trade detection runs once on the
+            # full snapshot after the loop (per-symbol detection used to close
+            # other symbols' trades every tick).
+            broker_positions_all.extend(broker_positions)
             for p in broker_positions:
                 entry = {
                     "ticket": str(p.get("ticket", "")),
@@ -305,6 +311,9 @@ class TradingLoop:
             next(iter(markets.values())) if markets else {}
         )
         self._state.positions = positions_out
+        # Reconcile tracked trades against the full multi-symbol snapshot once,
+        # so a position open on another symbol is never mistaken for closed.
+        self._detect_closed_trades(broker_positions_all)
         self._symbol = self._state.symbol
 
     def _compute_timeframe_context(self) -> dict[str, Any]:
@@ -728,6 +737,49 @@ class TradingLoop:
             "adx_veto": float(bot_cfg.get("counter_adx_veto", 20.0)),
         }
 
+    def _load_pending_times(self) -> dict[str, dict[str, Any]]:
+        """Load persisted limit-order placement times (best-effort).
+
+        Keeps the "Age" column meaningful across engine restarts; entries older
+        than 7 days are dropped so the file cannot grow unbounded.
+        """
+        try:
+            with open(_PENDING_TIMES_PATH, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        now = time.time()
+        loaded: dict[str, dict[str, Any]] = {}
+        for ticket, meta in data.items():
+            if not isinstance(meta, dict):
+                continue
+            try:
+                placed_at = float(meta.get("placed_at", now))
+            except (TypeError, ValueError):
+                continue
+            if now - placed_at > 7 * 86400:
+                continue
+            loaded[str(ticket)] = {
+                "placed_at": placed_at,
+                "symbol": str(meta.get("symbol") or "") or None,
+                "style": meta.get("style"),
+                "strategy": meta.get("strategy"),
+            }
+        return loaded
+
+    def _save_pending_times(self) -> None:
+        """Persist limit-order placement times (best-effort)."""
+        try:
+            directory = os.path.dirname(_PENDING_TIMES_PATH)
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+            with open(_PENDING_TIMES_PATH, "w", encoding="utf-8") as fh:
+                json.dump(self._pending_limits, fh, indent=2)
+        except OSError:
+            pass
+
     def _maintain_pending_orders(self, tick: Any) -> None:
         """Track pending limit orders and auto-cancel stale (unfilled) ones.
 
@@ -742,6 +794,7 @@ class TradingLoop:
         except Exception:
             orders = []
         now = time.time()
+        changed = False
         live_tickets: set[str] = set()
         for o in orders:
             ticket = str(o.get("ticket", "")) if o.get("ticket") is not None else ""
@@ -751,11 +804,23 @@ class TradingLoop:
             if ticket not in self._pending_limits:
                 self._pending_limits[ticket] = {
                     "placed_at": now,
-                    "symbol": o.get("symbol") or self._symbol,
+                    "symbol": self._symbol,
                 }
+                changed = True
         for ticket in list(self._pending_limits):
+            meta = self._pending_limits.get(ticket) or {}
+            owner = meta.get("symbol")
+            # Only reconcile tickets owned by the symbol being processed. Other
+            # symbols' orders are tracked by their own pass; pruning them here
+            # used to reset every order's age to 0 on each multi-symbol tick.
+            if owner is not None and owner != self._symbol:
+                if owner not in self._symbols:
+                    self._pending_limits.pop(ticket, None)
+                    changed = True
+                continue
             if ticket not in live_tickets:
                 self._pending_limits.pop(ticket, None)
+                changed = True
 
         snapshot: list[dict[str, Any]] = []
         for o in orders:
@@ -774,6 +839,7 @@ class TradingLoop:
             if expired and cancel_stale and style in self._state.bots:
                 self._broker.cancel_order(ticket)
                 self._pending_limits.pop(ticket, None)
+                changed = True
                 self._state.add_log(
                     "info",
                     f"cancelled stale {style} limit order {ticket} "
@@ -797,6 +863,8 @@ class TradingLoop:
                 "auto_cancel": cancel_stale,
             })
         self._pending_by_symbol[self._symbol] = snapshot
+        if changed:
+            self._save_pending_times()
 
     def modify_pending_order(
         self,
@@ -822,6 +890,7 @@ class TradingLoop:
         """Cancel a pending order by ticket."""
         ok = self._broker.cancel_order(ticket)
         self._pending_limits.pop(str(ticket), None)
+        self._save_pending_times()
         if ok:
             self._state.add_log("info", f"cancelled pending order {ticket}")
         else:
@@ -1602,6 +1671,7 @@ class TradingLoop:
         if result.is_filled and result.broker_ticket:
             self._positions.open_from_result(order, result)
             self._trade_confidence[int(result.broker_ticket)] = {
+                "symbol": self._symbol,
                 "style": style,
                 "strategy": best_name,
                 "direction": str(direction),
@@ -1632,6 +1702,7 @@ class TradingLoop:
                     "style": style,
                     "strategy": best_name,
                 }
+                self._save_pending_times()
             self._state.planning["decision"] = "limit_placed"
             self._state.planning["intent"] = (
                 f"[{style}] LIMIT ORDER PLACED @ {entry_price} "
@@ -2315,7 +2386,7 @@ class TradingLoop:
         record = {
             "ticket": ticket,
             "position_id": ticket,
-            "symbol": self._symbol,
+            "symbol": meta.get("symbol") or self._symbol,
             "style": meta.get("style"),
             "strategy": meta.get("strategy"),
             "direction": meta.get("direction"),

@@ -31,6 +31,24 @@ All notable changes to the Adaptive Gold Trader are documented here.
   mode now **falls back to the adaptive strategy suite** when the current regime
   has no counter setups, so the bot keeps trading (and still prefers counter
   setups whenever the regime allows them). Per-bot toggle `counter_fallback_adaptive`.
+- **Pending Limit Orders "Age" stuck at 0s**: limit-order placement times were
+  tracked in one shared map that every symbol's pass pruned against *its own*
+  live orders, so in a multi-symbol universe each order was re-seen as "new"
+  every tick and its age reset to 0. Tracking is now reconciled only for the
+  owning symbol, the placement time is recorded the moment the broker accepts
+  the order, and the times are persisted to `data/pending_times.json` so the
+  age keeps counting across engine restarts.
+- **Resting limit orders reported as filled**: a successful pending-order
+  request returns MT5 `TRADE_RETCODE_DONE`, which the adapter mapped to
+  `FILLED` — so the engine treated parked limit orders as live positions
+  (skipping pending bookkeeping and logging bogus `trade closed … (holding)`
+  records). `place_limit_order` now reports `OPEN` for accepted pending orders.
+- **Open trades falsely "closed" every tick (multi-symbol)**: closed-trade
+  detection ran inside the per-symbol loop with only that symbol's positions, so
+  every other symbol's open trades were recorded as closed on each tick —
+  spamming the log and polluting the trade journal/strategy stats. Detection now
+  runs once per tick against the aggregated multi-symbol snapshot, and each trade
+  record carries its own symbol.
 
 ### Changed
 - **Direction bots replace per-style bots**: the bot model is now two

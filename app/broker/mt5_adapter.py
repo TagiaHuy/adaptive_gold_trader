@@ -369,6 +369,12 @@ class MT5Adapter(BaseBroker):
                 order.internal_id, OrderStatus.REJECTED, 0.0, 0.0, "no_result"
             )
         status = self._retcode_to_status(result.retcode)
+        # A successful TRADE_ACTION_PENDING returns TRADE_RETCODE_DONE (10009)
+        # even though the order merely becomes *resting*. Report OPEN so callers
+        # keep it in the pending book (and record its placement time) instead of
+        # treating it as a filled position.
+        if status == OrderStatus.FILLED:
+            status = OrderStatus.OPEN
         return ExecutionResult(
             internal_id=order.internal_id,
             status=status,
