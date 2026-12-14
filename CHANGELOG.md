@@ -25,6 +25,15 @@ All notable changes to the Adaptive Gold Trader are documented here.
   blanks or a misleading `0.00`. The engine now seeds those fields from the live
   position, and the History table renders `–` for genuinely-unknown values
   instead of zeros.
+- **Open Positions "Forecast" / "Manage" columns blank**: the forecast and the
+  management action were only computed inside the profit-protection path, which
+  returned immediately when a bot's `trade_management_enabled` was off — and the
+  action was written to a throwaway dict for positions the engine wasn't already
+  tracking (e.g. restored after a restart or opened externally). Now every open
+  position is seeded into tracking from the live broker data, the **forecast is
+  computed for all positions regardless of management**, and the Manage column
+  shows `off` when protection is disabled for the bot or the chosen action
+  (`hold` / `breakeven` / `trail` / `lock` / `extend_tp` …) when it is enabled.
 - **Counter mode sat idle during trends**: in `counter` mode the selector only
   offered `CounterTrendStrategy`, which is regime-gated to ranging/low-vol — so
   a trending market produced *no strategies → no signals* indefinitely. Counter

@@ -1767,6 +1767,59 @@ class TradingLoop:
             except Exception as exc:
                 _LOG.warning("position mgmt error: %s", exc)
 
+    def _seed_trade_confidence(self, pos: dict[str, Any]) -> dict[str, Any]:
+        """Return the tracking record for a position, seeding untracked ones.
+
+        Positions restored at startup, opened externally, or adopted after a
+        restart have no in-memory record. Seed one from the live broker data so
+        the Confidence / Forecast / Manage columns (and confidence-based exits)
+        work for them too.
+        """
+        try:
+            ticket = int(pos.get("ticket", 0))
+        except (TypeError, ValueError):
+            return {}
+        if ticket == 0:
+            return {}
+        conf = self._trade_confidence.get(ticket)
+        if conf is not None:
+            return conf
+        ptype = int(pos.get("type", 0) or 0)
+        style_seed = self._position_style(pos)
+        cfg_seed = self._state.bots.get(style_seed, {})
+        entry_ts = pos.get("time")
+        try:
+            entry_time = (
+                datetime.fromtimestamp(int(entry_ts), tz=UTC).isoformat()
+                if entry_ts
+                else datetime.now(UTC).isoformat()
+            )
+        except (TypeError, ValueError):
+            entry_time = datetime.now(UTC).isoformat()
+        price_open = float(pos.get("price_open", 0.0) or 0.0)
+        pos_volume = float(pos.get("volume", 0.0) or 0.0)
+        conf = {
+            "symbol": pos.get("symbol") or self._symbol,
+            "style": style_seed,
+            "strategy": None,
+            "direction": "buy" if ptype == 0 else "sell",
+            "entry_time": entry_time,
+            "entry_price": price_open if price_open > 0 else None,
+            "volume": pos_volume if pos_volume > 0 else None,
+            "stop_loss": float(pos.get("sl", 0.0)) if pos.get("sl") else None,
+            "take_profit": float(pos.get("tp", 0.0)) if pos.get("tp") else None,
+            "risk_amount": None,
+            "risk_percent": None,
+            "entry_confidence": 0.5,
+            "current_confidence": 0.5,
+            "decision": "holding",
+            "confidence_mechanism": str(cfg_seed.get("confidence_mechanism", "balanced")),
+            "forecast_mechanism": str(cfg_seed.get("forecast_mechanism", "balanced")),
+            "strategy_mode": str(cfg_seed.get("strategy_mode", "adaptive")),
+        }
+        self._trade_confidence[ticket] = conf
+        return conf
+
     def _smart_manage_position(
         self,
         pos: dict[str, Any],
@@ -1784,8 +1837,7 @@ class TradingLoop:
             return
         style = self._position_style(pos)
         cfg = self._state.bots.get(style, {}) if style else {}
-        if not cfg.get("trade_management_enabled", True):
-            return
+        management_enabled = bool(cfg.get("trade_management_enabled", True))
         digits = int(getattr(spec, "digits", 2) or 2) if spec is not None else 2
         point = float(getattr(spec, "point", 0.01) or 0.01) if spec is not None else 0.01
         ptype = int(pos.get("type", 0))
@@ -1813,7 +1865,7 @@ class TradingLoop:
         dir_sign = 1 if ptype == 0 else -1
         cur_sl = float(current_sl) if current_sl else None
         cur_tp = float(current_tp) if current_tp else None
-        conf = self._trade_confidence.get(ticket) or {}
+        conf = self._seed_trade_confidence(pos)
         tf_ctx = self._state.timeframe_context or {}
 
         # Volatility regime governs trail/lock widths.
@@ -1846,6 +1898,12 @@ class TradingLoop:
                   "predicted_move": 0.0, "mechanism": forecast_mech}
         )
         self._trade_prediction[ticket] = prediction
+        if not management_enabled:
+            # Forecast is always published; SL/TP management is opt-in per bot.
+            if conf is not None:
+                conf["mgmt_action"] = "off"
+                conf["mgmt_reason"] = "trade management is disabled for this bot"
+            return
         forecast_alignment = dir_sign * float(prediction.get("score", 0.0))
 
         be_price = max(float(cfg.get("breakeven_points", 1.5)), atr * 0.5 if atr > 0 else 0.0)
@@ -2139,42 +2197,9 @@ class TradingLoop:
         ticket = int(pos.get("ticket", 0))
         if ticket == 0:
             return
-        conf = self._trade_confidence.get(ticket)
-        if conf is None:
-            # Position opened externally / before tracking: seed with defaults.
-            ptype = int(pos.get("type", 0))
-            style_seed = self._position_style(pos)
-            cfg_seed = self._state.bots.get(style_seed, {})
-            entry_ts = pos.get("time")
-            try:
-                entry_time = (
-                    datetime.fromtimestamp(int(entry_ts), tz=UTC).isoformat()
-                    if entry_ts
-                    else datetime.now(UTC).isoformat()
-                )
-            except (TypeError, ValueError):
-                entry_time = datetime.now(UTC).isoformat()
-            price_open = float(pos.get("price_open", 0.0) or 0.0)
-            pos_volume = float(pos.get("volume", 0.0) or 0.0)
-            conf = {
-                "style": style_seed,
-                "strategy": None,
-                "direction": "buy" if ptype == 0 else "sell",
-                "entry_time": entry_time,
-                "entry_price": price_open if price_open > 0 else None,
-                "volume": pos_volume if pos_volume > 0 else None,
-                "stop_loss": float(pos.get("sl", 0.0)) if pos.get("sl") else None,
-                "take_profit": float(pos.get("tp", 0.0)) if pos.get("tp") else None,
-                "risk_amount": None,
-                "risk_percent": None,
-                "entry_confidence": 0.5,
-                "current_confidence": 0.5,
-                "decision": "holding",
-                "confidence_mechanism": str(cfg_seed.get("confidence_mechanism", "balanced")),
-                "forecast_mechanism": str(cfg_seed.get("forecast_mechanism", "balanced")),
-                "strategy_mode": str(cfg_seed.get("strategy_mode", "adaptive")),
-            }
-            self._trade_confidence[ticket] = conf
+        conf = self._seed_trade_confidence(pos)
+        if not conf:
+            return
 
         if conf.get("decision") == "exit_failed":
             return  # close already attempted; rely on the hard SL/TP
