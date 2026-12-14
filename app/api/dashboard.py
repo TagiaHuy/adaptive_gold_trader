@@ -232,7 +232,7 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
         <div class="bot-title">Buy bot <small>long only</small></div>
         <label class="row"><span>Enabled</span><input id="botBuyEnabled" type="checkbox"/></label>
         <label class="row"><span>Max orders</span><input id="botBuyMax" type="number" min="0" max="100"/></label>
-        <label class="row"><span>&nbsp;&nbsp;Order delay (s)</span><input id="botBuyEntryCooldown" type="number" min="0" step="1" title="Minimum seconds between this bot's own orders (across all symbols). The other bot is independent. 0 disables."/></label>
+        <label class="row"><span>&nbsp;&nbsp;Order delay (s)</span><input id="botBuyEntryCooldown" type="number" min="0" step="1" title="Minimum seconds after a resting limit order before this bot adds another on the SAME symbol. Other symbols and the other bot are unaffected. Only counts while a limit order is resting; 0 disables."/></label>
         <label class="row"><span>Profit protection</span><input id="botBuyMgmt" type="checkbox"/></label>
         <label class="row"><span>&nbsp;&nbsp;Breakeven ($)</span><input id="botBuyBreakeven" type="number" min="0" step="0.1"/></label>
         <label class="row"><span>&nbsp;&nbsp;Trailing start ($)</span><input id="botBuyTrailStart" type="number" min="0" step="0.1"/></label>
@@ -260,7 +260,7 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
         <div class="bot-title">Sell bot <small>short only</small></div>
         <label class="row"><span>Enabled</span><input id="botSellEnabled" type="checkbox"/></label>
         <label class="row"><span>Max orders</span><input id="botSellMax" type="number" min="0" max="100"/></label>
-        <label class="row"><span>&nbsp;&nbsp;Order delay (s)</span><input id="botSellEntryCooldown" type="number" min="0" step="1" title="Minimum seconds between this bot's own orders (across all symbols). The other bot is independent. 0 disables."/></label>
+        <label class="row"><span>&nbsp;&nbsp;Order delay (s)</span><input id="botSellEntryCooldown" type="number" min="0" step="1" title="Minimum seconds after a resting limit order before this bot adds another on the SAME symbol. Other symbols and the other bot are unaffected. Only counts while a limit order is resting; 0 disables."/></label>
         <label class="row"><span>Profit protection</span><input id="botSellMgmt" type="checkbox"/></label>
         <label class="row"><span>&nbsp;&nbsp;Breakeven ($)</span><input id="botSellBreakeven" type="number" min="0" step="0.1"/></label>
         <label class="row"><span>&nbsp;&nbsp;Trailing start ($)</span><input id="botSellTrailStart" type="number" min="0" step="0.1"/></label>

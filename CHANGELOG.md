@@ -177,12 +177,13 @@ All notable changes to the Adaptive Gold Trader are documented here.
   counting open positions and pending orders **by direction** (BUY for the buy
   bot, SELL for the sell bot) instead of by the broker's order comment — which
   could be blank or rewritten and let the bot stack extra entries past
-  `max_orders`. A configurable **per-bot order delay** (`entry_cooldown_seconds`,
-  default 30s, labelled **Order delay (s)** per bot) spaces each bot's own orders
-  on *every* symbol it trades — the buy and sell bots keep independent timers, so
-  delaying one never blocks the other. It also covers the brief window before a
-  just-submitted order appears in the broker snapshot, so a single signal can no
-  longer produce multiple orders on consecutive ticks.
+  `max_orders`. A configurable **per-(symbol, bot) order delay**
+  (`entry_cooldown_seconds`, default 30s, labelled **Order delay (s)** per bot)
+  is measured from that bot's **resting limit order** on the symbol: while a limit
+  order is parked, the bot waits before adding another on the *same* symbol —
+  other symbols and the other bot are never blocked, and with no resting limit
+  order the remaining time is 0 (bot free to trade). It also covers the brief
+  window before a just-submitted order appears in the broker snapshot.
 
 - **Per-style trading bots**: each trading style (scalping / intraday / swing)
   is now its own bot that can be enabled/disabled independently. Added

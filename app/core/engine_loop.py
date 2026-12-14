@@ -160,12 +160,9 @@ class TradingLoop:
         # Counter-trend kill-switch: per-bot consecutive-loss streak + cooldown.
         self._counter_streak: dict[str, int] = {}
         self._counter_cooldown_until: dict[str, float] = {}
-        # Wall-clock timestamp of the last accepted order per *bot* (style).
-        # A single trade bot (buy or sell) spaces its own orders on every symbol
-        # by ``entry_cooldown_seconds``; the other bot has its own timer and is
-        # never blocked by it. Also covers the brief window before a just-sent
-        # order appears in the broker's positions/pending list.
-        self._bot_last_entry: dict[str, float] = {}
+        # NOTE: the per-(symbol, bot) order delay is derived from the bot's
+        # resting limit orders (see ``_entry_cooldown_remaining``), so there is no
+        # separate timestamp to keep here.
 
         self._running = False
         self._thread: threading.Thread | None = None
@@ -592,12 +589,21 @@ class TradingLoop:
                 count += 1
         return count
 
-    def _entry_cooldown_remaining(self, style: str, bot_cfg: dict[str, Any]) -> float:
-        """Seconds left before this bot may place its next order (0 = ready).
+    def _entry_cooldown_remaining(
+        self, symbol: str, style: str, bot_cfg: dict[str, Any]
+    ) -> float:
+        """Seconds left before this bot may add another order on this symbol.
 
-        The delay is per bot (buy / sell) and applies across *every* symbol, so a
-        bot trading a multi-symbol universe cannot place two orders in quick
-        succession, while its sibling bot keeps its own independent timer.
+        The delay is scoped to a single (symbol, bot) pair and is measured from
+        that bot's **resting limit order** on the symbol:
+
+        * nothing resting (no limit order) -> 0, the bot is free to trade again;
+        * a limit order is resting -> wait ``entry_cooldown_seconds`` after the
+          newest one before adding another.
+
+        Because the scope is per symbol (and per bot) a delay on one symbol never
+        blocks the same bot on another symbol, and the sibling bot is always
+        independent.
         """
         try:
             delay = float(bot_cfg.get("entry_cooldown_seconds", 30.0) or 0.0)
@@ -605,8 +611,19 @@ class TradingLoop:
             delay = 0.0
         if delay <= 0:
             return 0.0
-        last = self._bot_last_entry.get(style, 0.0)
-        remaining = delay - (time.time() - last)
+        newest = 0.0
+        for meta in self._pending_limits.values():
+            if meta.get("symbol") != symbol or meta.get("style") != style:
+                continue
+            try:
+                placed = float(meta.get("placed_at") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if placed > newest:
+                newest = placed
+        if newest <= 0:
+            return 0.0
+        remaining = delay - (time.time() - newest)
         return remaining if remaining > 0 else 0.0
 
     def _enrich_plan(self, style: str, plan: dict[str, Any]) -> None:
@@ -820,9 +837,12 @@ class TradingLoop:
                 continue
             live_tickets.add(ticket)
             if ticket not in self._pending_limits:
+                comment = str(o.get("comment", "") or "")
+                order_style = comment.split("_")[0] if "_" in comment else "external"
                 self._pending_limits[ticket] = {
                     "placed_at": now,
                     "symbol": self._symbol,
+                    "style": order_style,
                 }
                 changed = True
         for ticket in list(self._pending_limits):
@@ -1303,15 +1323,15 @@ class TradingLoop:
                 "intent": f"[{style}] at position limit ({open_count}/{limit}). Skipping.",
             }
             return
-        remaining = self._entry_cooldown_remaining(style, bot_cfg)
+        remaining = self._entry_cooldown_remaining(self._symbol, style, bot_cfg)
         if remaining > 0:
             self._state.planning = {
                 "timestamp": datetime.now(UTC).isoformat(),
                 "style": style,
                 "decision": "entry_cooldown",
                 "intent": (
-                    f"[{style}] order delay active ({remaining:.0f}s left) — "
-                    "spacing this bot's orders to avoid similar/duplicate entries."
+                    f"[{style}] order delay active ({remaining:.0f}s left after the "
+                    "resting limit order) — waiting before adding another on this symbol."
                 ),
             }
             return
@@ -1660,14 +1680,8 @@ class TradingLoop:
                 market_bid=tick.bid,
                 market_ask=tick.ask,
             )
-        status_low = str(result.status).lower()
-        # Any non-rejected submission starts this bot's order delay. The timer is
-        # per bot (buy / sell), shared across every symbol the bot trades, so one
-        # bot never fires two near-simultaneous orders while the other bot is
-        # unaffected. It also covers the gap before the order shows up in the
-        # broker snapshot.
-        if status_low not in {"rejected", "error", "failed", "market_closed"}:
-            self._bot_last_entry[style] = time.time()
+        # Resting limit orders themselves drive the per-(symbol, bot) order
+        # delay; market orders leave no pending order, so their delay is 0.
         reason_text = str(result.reason or "")
         market_closed = "market" in reason_text.lower() and "closed" in reason_text.lower()
         if market_closed:
