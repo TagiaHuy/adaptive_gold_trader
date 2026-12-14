@@ -231,6 +231,7 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
       <div class="bot-block">
         <div class="bot-title">Buy bot <small>long only</small></div>
         <label class="row"><span>Enabled</span><input id="botBuyEnabled" type="checkbox"/></label>
+        <label class="row"><span>Trading style</span><select id="botBuyTradingStyle"><option value="intraday">intraday</option><option value="swing">swing</option></select></label>
         <label class="row"><span>Max orders</span><input id="botBuyMax" type="number" min="0" max="100"/></label>
         <label class="row"><span>&nbsp;&nbsp;Order delay (s)</span><input id="botBuyEntryCooldown" type="number" min="0" step="1" title="Minimum seconds after a resting limit order before this bot adds another on the SAME symbol. Other symbols and the other bot are unaffected. Only counts while a limit order is resting; 0 disables."/></label>
         <label class="row"><span>Profit protection</span><input id="botBuyMgmt" type="checkbox"/></label>
@@ -259,6 +260,7 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
       <div class="bot-block">
         <div class="bot-title">Sell bot <small>short only</small></div>
         <label class="row"><span>Enabled</span><input id="botSellEnabled" type="checkbox"/></label>
+        <label class="row"><span>Trading style</span><select id="botSellTradingStyle"><option value="intraday">intraday</option><option value="swing">swing</option></select></label>
         <label class="row"><span>Max orders</span><input id="botSellMax" type="number" min="0" max="100"/></label>
         <label class="row"><span>&nbsp;&nbsp;Order delay (s)</span><input id="botSellEntryCooldown" type="number" min="0" step="1" title="Minimum seconds after a resting limit order before this bot adds another on the SAME symbol. Other symbols and the other bot are unaffected. Only counts while a limit order is resting; 0 disables."/></label>
         <label class="row"><span>Profit protection</span><input id="botSellMgmt" type="checkbox"/></label>
@@ -628,6 +630,7 @@ function loadTradingSettings(){
     ['Buy','Sell'].forEach(k=>{
       const b=bots[k.toLowerCase()]||{};
       byId('bot'+k+'Enabled').checked=!!(b.enabled!==false);
+      byId('bot'+k+'TradingStyle').value=(b.trading_style||'intraday');
       byId('bot'+k+'Max').value=(b.max_orders!=null?b.max_orders:2);
       byId('bot'+k+'EntryCooldown').value=(b.entry_cooldown_seconds!=null?b.entry_cooldown_seconds:5);
       byId('bot'+k+'Mgmt').checked=!!(b.trade_management_enabled!==false);
@@ -669,6 +672,7 @@ async function saveTradingSettings(){
     symbols:byId('symbolsInput').value.split(',').map(x=>x.trim()).filter(Boolean),
     bots:Object.fromEntries(['Buy','Sell'].map(k=>[k.toLowerCase(),{
       enabled:byId('bot'+k+'Enabled').checked,
+      trading_style:byId('bot'+k+'TradingStyle').value,
       max_orders:Number(byId('bot'+k+'Max').value)||0,
       entry_cooldown_seconds:(Number(byId('bot'+k+'EntryCooldown').value)||0),
       trade_management_enabled:byId('bot'+k+'Mgmt').checked,

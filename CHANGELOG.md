@@ -88,6 +88,13 @@ All notable changes to the Adaptive Gold Trader are documented here.
   forecast).
 
 ### Added
+- **Per-bot trading style (intraday / swing — no scalping)**: each direction bot
+  now has a `trading_style` profile selected in Settings. **Intraday** analyses
+  M5/M15/H1 with a shallower ATR pullback (0.30) and a tighter spread filter
+  (0.75× stop); **swing** analyses M15/H1/H4 with a deeper pullback (0.50) and a
+  looser spread filter (0.90× stop). The profile also drives the strategy
+  selector (`INTRADAY` / `SWING`) and the candles/ATR used for management.
+  Scalping is intentionally not offered; unknown values fall back to intraday.
 - **Self-optimizing strategies from trade history**: each bot derives a
   performance weight per strategy from its own closed-trade journal (win rate
   and profit factor, shrunk toward neutral for small samples) and weights

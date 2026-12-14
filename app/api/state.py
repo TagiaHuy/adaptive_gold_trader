@@ -40,6 +40,7 @@ class EngineState:
             "buy": {
                 "enabled": True,
                 "max_orders": 2,
+                "trading_style": "intraday",
                 "trade_management_enabled": True,
                 "breakeven_points": 1.5,
                 "trailing_start_points": 2.5,
@@ -67,6 +68,7 @@ class EngineState:
             "sell": {
                 "enabled": True,
                 "max_orders": 2,
+                "trading_style": "intraday",
                 "trade_management_enabled": True,
                 "breakeven_points": 1.5,
                 "trailing_start_points": 2.5,
@@ -214,6 +216,7 @@ class EngineState:
                         "symbol": sym,
                         "enabled": bool(cfg.get("enabled", False)),
                         "max_orders": int(cfg.get("max_orders", 2)),
+                        "trading_style": str(cfg.get("trading_style", "intraday")),
                         "entry_cooldown_seconds": float(cfg.get("entry_cooldown_seconds", 30.0)),
                         "confidence_mechanism": cfg.get("confidence_mechanism", "balanced"),
                         "forecast_mechanism": cfg.get("forecast_mechanism", "balanced"),
@@ -312,6 +315,9 @@ class EngineState:
                 mo = value.get("max_orders")
                 if isinstance(mo, int) and 0 <= mo <= 100:
                     entry["max_orders"] = mo
+                ts = value.get("trading_style")
+                if isinstance(ts, str) and ts.strip().lower() in {"intraday", "swing"}:
+                    entry["trading_style"] = ts.strip().lower()
                 if "trade_management_enabled" in value:
                     entry["trade_management_enabled"] = bool(value["trade_management_enabled"])
                 if "limit_orders_enabled" in value:

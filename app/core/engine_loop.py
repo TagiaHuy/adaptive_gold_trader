@@ -57,9 +57,18 @@ _STYLE_TIMEFRAMES = {
     "buy": ["M5", "M15", "H1"],
     "sell": ["M5", "M15", "H1"],
 }
-_STYLE_MAP = {
-    "buy": TradingStyle.ADAPTIVE,
-    "sell": TradingStyle.ADAPTIVE,
+# Per-bot trading style -> analysed timeframes (entry TF first). Scalping is
+# intentionally not offered: every bot runs an intraday or swing profile.
+_TRADING_STYLE_TIMEFRAMES = {
+    "intraday": ["M5", "M15", "H1"],
+    "swing": ["M15", "H1", "H4"],
+}
+# Deeper pullback (in ATR) and looser spread tolerance for the slower profile.
+_TRADING_STYLE_PULLBACK = {"intraday": 0.30, "swing": 0.50}
+_TRADING_STYLE_SPREAD = {"intraday": 0.75, "swing": 0.90}
+_TRADING_STYLE_MAP = {
+    "intraday": TradingStyle.INTRADAY,
+    "swing": TradingStyle.SWING,
 }
 _BOT_DIRECTION = {"buy": TradeDirection.BUY, "sell": TradeDirection.SELL}
 # Persisted placement times for resting limit orders, so the dashboard "Age"
@@ -506,12 +515,12 @@ class TradingLoop:
             )
 
     def _evaluate_bots(self, tick: Any) -> None:
-        """Evaluate every enabled style bot on its own timeframes.
+        """Evaluate every enabled direction bot on its trading-style timeframes.
 
-        Each trading style (scalping / intraday / swing) is its own "bot" that
-        runs the full signal -> risk -> execute pipeline. Enabled bots are
-        controlled by the per-bot flag in state.bots, and each bot reports its
-        latest planning into state.bot_planning[style] for the dashboard.
+        Each bot (buy / sell) runs the full signal -> risk -> execute pipeline on
+        the timeframes of its ``trading_style`` profile (intraday or swing).
+        Enabled bots are controlled by the per-bot flag in state.bots, and each
+        bot reports its latest planning into state.bot_planning[symbol:style].
         """
         # Learn per-strategy weights from trade history before trading.
         self._strategy_stats = self._compute_strategy_stats()
@@ -539,7 +548,7 @@ class TradingLoop:
         for style in enabled_styles:
             try:
                 self._evaluate_one_style(
-                    style, _STYLE_TIMEFRAMES[style], tick, spec, risk
+                    style, self._bot_timeframes(style), tick, spec, risk
                 )
             except Exception as exc:
                 _LOG.warning("style bot %s failed: %s", style, exc)
@@ -672,6 +681,7 @@ class TradingLoop:
 
         plan["mode"] = mode
         plan["side"] = side
+        plan["trading_style"] = self._bot_trading_style(style)
         plan["market_state"] = {
             "price": market.get("bid"),
             "spread": market.get("spread"),
@@ -971,6 +981,19 @@ class TradingLoop:
             ptype = 0
         return "buy" if ptype == 0 else "sell"
 
+    def _bot_trading_style(self, style: str) -> str:
+        """Return a bot's trading-style profile: 'intraday' or 'swing'."""
+        try:
+            cfg = self._state.bots.get(style, {})
+        except Exception:
+            cfg = {}
+        name = str(cfg.get("trading_style", "intraday") or "intraday").lower()
+        return name if name in _TRADING_STYLE_TIMEFRAMES else "intraday"
+
+    def _bot_timeframes(self, style: str) -> list[str]:
+        """Timeframes analysed by this bot's profile (entry timeframe first)."""
+        return list(_TRADING_STYLE_TIMEFRAMES[self._bot_trading_style(style)])
+
     @staticmethod
     def _signal_direction(sig: dict[str, Any]) -> TradeDirection | None:
         """Normalise a signal's direction to a TradeDirection (or None)."""
@@ -998,8 +1021,8 @@ class TradingLoop:
         return value if value > 0 else None
 
     def _get_style_candles(self, style: str) -> list[Candle]:
-        """Fetch the latest candles for a style's primary timeframe (MT5)."""
-        timeframes = _STYLE_TIMEFRAMES.get(style) or ["M1"]
+        """Fetch the latest candles for a bot's entry timeframe (MT5)."""
+        timeframes = self._bot_timeframes(style)
         tf = timeframes[0]
         mt5 = __import__("MetaTrader5")
         tf_map = {
@@ -1028,8 +1051,8 @@ class TradingLoop:
         """Calculate the best price to place an order for the direction/style.
 
         Market orders take the correct side of the book (ask for BUY, bid for
-        SELL). Limit orders wait for a volatility-based pullback (tight for
-        scalping, deeper for swing), never closer than the configured offset.
+        SELL). Limit orders wait for a volatility-based pullback — shallower for
+        intraday, deeper for swing — never closer than the configured offset.
         """
         digits = int(getattr(spec, "digits", 2) or 2)
         point = float(getattr(spec, "point", 0.01) or 0.01)
@@ -1040,8 +1063,8 @@ class TradingLoop:
             price = ask if direction == TradeDirection.BUY else bid
             return round(price, digits)
 
-        pullback_factor = {"scalping": 0.15, "intraday": 0.30, "swing": 0.50}.get(
-            style, 0.25
+        pullback_factor = _TRADING_STYLE_PULLBACK.get(
+            self._bot_trading_style(style), 0.30
         )
         pullback = max(atr_value * pullback_factor, float(limit_offset), point)
         if direction == TradeDirection.BUY:
@@ -1416,7 +1439,9 @@ class TradingLoop:
             enabled = enabled.intersection(
                 {"TrendFollowingStrategy", "MomentumStrategy", "BreakoutStrategy"}
             )
-        trading_style = _STYLE_MAP.get(style, TradingStyle.ADAPTIVE)
+        trading_style = _TRADING_STYLE_MAP.get(
+            self._bot_trading_style(style), TradingStyle.ADAPTIVE
+        )
         selected = self._selector.select_strategies(
             regime=regime,
             trading_style=trading_style,
@@ -1575,10 +1600,12 @@ class TradingLoop:
             sl_basis = stop_plan.sl_basis
             tp_basis = stop_plan.tp_basis
 
-        # Spread filter (critical for scalping): skip signals whose broker
-        # spread is too large relative to the intended stop distance.
+        # Spread filter: skip signals whose broker spread is too large relative
+        # to the intended stop distance (tighter tolerance intraday).
         stop_distance = abs(entry_price - stop_loss)
-        max_spread_ratio = 0.4 if style == "scalping" else 0.75
+        max_spread_ratio = _TRADING_STYLE_SPREAD.get(
+            self._bot_trading_style(style), 0.75
+        )
         if stop_distance > 0 and tick.spread > max_spread_ratio * stop_distance:
             self._state.planning["decision"] = "spread_too_wide"
             self._state.planning["intent"] = (
@@ -1864,7 +1891,7 @@ class TradingLoop:
         current_sl = pos.get("sl")
         current_tp = pos.get("tp")
 
-        style_key = style or "scalping"
+        style_key = style or "intraday"
         cache = candle_cache if candle_cache is not None else {}
         candles = cache.get(style_key)
         if candles is None:
@@ -2074,7 +2101,7 @@ class TradingLoop:
         current_tp = pos.get("tp")
 
         # Fresh candles + ATR for this style (cached for the tick).
-        style_key = style or "scalping"
+        style_key = style or "intraday"
         cache = candle_cache if candle_cache is not None else {}
         candles = cache.get(style_key)
         if candles is None:
@@ -2447,7 +2474,7 @@ class TradingLoop:
 
         Trades closed while the bot was running are captured live with full
         metadata; this fills in any that closed while it was offline, recovering
-        the style from the deal comment (e.g. \"scalping_ranging\" -> scalping).
+        the style from the deal comment (e.g. \"buy_ranging\" -> buy).
         """
         try:
             deals = self._broker.get_history(days=7)
