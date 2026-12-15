@@ -99,13 +99,19 @@ All notable changes to the Adaptive Gold Trader are documented here.
   in profit (default trail start 0, lock floor `trail_lock_atr` keeps it beyond
   entry), ratchets only, and stays untouched in loss while respecting the
   broker's minimum stop distance. Rejected SL updates are reported
-  (`trail_failed` + diagnostics) and retried. As soon as the position closes
+  (`trail_failed` + diagnostics) and retried, and an SL is only sent when the
+  spread-adjusted profit allows a valid lock (spread + stop level + lock), so a
+  tiny profit waits instead of firing an invalid stop. As soon as the position closes
   (SL hit) the bot immediately re-arms a fresh trailing pair. Placement
   refreshes the quote right before pricing (guarding against crossed/stale
   ticks) and logs `place_failed` reasons. Resting stop re-pricing updates both
   sides in one pass, prioritises the side that drifted furthest, retries
   transient broker rejections and reports persistent failures
-  (`reprice_errors` in status + a throttled log line). The engine also enforces
+  (`reprice_errors` in status + a throttled log line). By default only the stop
+  **behind** price trails (`single_side_trail`): price up -> the **Sell Stop**
+  trails up, price down -> the **Buy Stop** trails down, while the opposite stop
+  stays put as the breakout entry (never both re-priced in one tick). Turn the
+  toggle off to trail both sides together. The engine also enforces
   a single running instance via a PID startup lock (`data/engine.lock`) and a
   port check, so two servers cannot fight over the same orders. Tunables
   (symbol, timeframe, volume,

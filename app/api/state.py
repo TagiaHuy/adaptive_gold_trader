@@ -51,6 +51,7 @@ class EngineState:
             "reprice_step_atr": 0.10,
             "reprice_min_seconds": 1.0,
             "cancel_opposite_on_fill": True,
+            "single_side_trail": True,
         }
     )
     xau_trend: dict[str, Any] = field(default_factory=dict)

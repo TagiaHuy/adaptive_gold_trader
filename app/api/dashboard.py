@@ -301,6 +301,7 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
         <label class="row"><span>Trail distance (ATR)</span><input id="xauTrailDist" type="number" min="0.05" step="0.05"/></label>
         <label class="row"><span>Max spread (ATR)</span><input id="xauSpread" type="number" min="0.05" step="0.05"/></label>
         <label class="row"><span>Cancel opposite on fill</span><input id="xauCancelOpposite" type="checkbox"/></label>
+        <label class="row"><span>Trail one side only</span><input id="xauSingleSide" type="checkbox" title="Only the stop behind price trails (price up: Sell Stop trails up; price down: Buy Stop trails down). The opposite stop stays put as the breakout entry."/></label>
       </div>
       <div class="settings-sep">Risk management</div>
       <div class="bot-block">
@@ -705,6 +706,7 @@ function loadTradingSettings(){
     byId('xauTrailDist').value=(x.trail_distance_atr!=null?x.trail_distance_atr:0.20);
     byId('xauSpread').value=(x.max_spread_atr!=null?x.max_spread_atr:0.35);
     byId('xauCancelOpposite').checked=x.cancel_opposite_on_fill!==false;
+    byId('xauSingleSide').checked=x.single_side_trail!==false;
   }).catch(()=>{});
 }
 async function saveTradingSettings(){
@@ -752,6 +754,7 @@ async function saveTradingSettings(){
       trail_distance_atr:Number(byId('xauTrailDist').value)||0.20,
       max_spread_atr:Number(byId('xauSpread').value)||0.35,
       cancel_opposite_on_fill:byId('xauCancelOpposite').checked,
+      single_side_trail:byId('xauSingleSide').checked,
     },
     account_login:byId('accountLogin').value?Number(byId('accountLogin').value):undefined,
     account_password:byId('accountPassword').value||undefined,
