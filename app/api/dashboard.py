@@ -300,7 +300,7 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
         <label class="row"><span>Symbol</span><input id="xauSymbol" type="text" placeholder="XAUUSD"/></label>
         <label class="row"><span>Trend timeframe</span><select id="xauTrendTf"><option>M1</option><option>M5</option><option>M15</option><option>M30</option><option>H1</option><option>H4</option></select></label>
         <label class="row"><span>Volume (lots)</span><input id="xauVolume" type="number" min="0.01" step="0.01"/></label>
-        <label class="row"><span>Entry distance (ATR)</span><input id="xauBuffer" type="number" min="0.05" step="0.05"/></label>
+        <label class="row"><span>Entry distance (ATR)</span><input id="xauBuffer" type="number" min="0.25" step="0.05"/></label>
         <label class="row"><span>Re-price step (ATR)</span><input id="xauReprice" type="number" min="0.01" step="0.01" title="Move the resting Buy/Sell Stop only when price drifts at least this many ATR from them"/></label>
         <label class="row"><span>Stop (ATR)</span><input id="xauStop" type="number" min="0.2" step="0.1"/></label>
         <label class="row"><span>Trail start (ATR)</span><input id="xauTrailStart" type="number" min="0" step="0.05"/></label>
@@ -351,14 +351,14 @@ const SETTING_TIPS=(function(){
     xauSymbol:["Symbol","Exact broker symbol the stop bot trades. Must match MT5 Market Watch.","e.g. XAUUSD-VIP"],
     xauTrendTf:["Trend timeframe","Candle timeframe for the trend read and ATR distances. M1 is scalping.","e.g. M1"],
     xauVolume:["Volume (lots)","Lot size for each stop order.","e.g. 0.01"],
-    xauBuffer:["Entry distance (ATR)","How far beyond price the Buy Stop and Sell Stop rest. Bigger means fewer, safer breakouts.","e.g. 0.5 = half an ATR away"],
+    xauBuffer:["Entry distance (ATR)","How far beyond price the Buy Stop and Sell Stop rest. Values below the broker minimum are raised automatically to about a quarter ATR.","e.g. 0.5 = half an ATR away"],
     xauReprice:["Re-price step (ATR)","Only move a resting stop after price drifts this many ATR. Smaller trails tighter but sends more requests.","e.g. 0.10"],
     xauStop:["Stop (ATR)","Stop-loss distance attached to each stop order.","e.g. 1.0 = one ATR"],
     xauTrailStart:["Trail start (ATR)","Profit needed before the position SL starts trailing. 0 means trail immediately.","e.g. 0 for scalping"],
     xauTrailLock:["Lock profit (ATR)","Once trailing, keep the SL at least this many ATR beyond entry to lock profit.","e.g. 0.05"],
     xauTrailDist:["Trail distance (ATR)","Distance the SL keeps behind price while trailing.","e.g. 0.20"],
     xauSpread:["Max spread (ATR)","Skip entries while the spread is wider than this fraction of ATR.","e.g. 0.35"],
-    xauCancelOpposite:["Cancel opposite on fill","When one stop fills, cancel the other side (OCO) so only one trade opens.","e.g. On"],
+    xauCancelOpposite:["Cancel opposite on fill","When one stop fills, cancel the other side (OCO). While that trade is open you see only the position and its trailing SL; the Buy/Sell Stop pair re-arms after it closes.","e.g. On"],
     xauSingleSide:["Trail one side only","Only the stop behind price trails: price up means the Sell Stop trails up; price down means the Buy Stop trails down. Off trails both.","e.g. On"],
     riskPerTrade:["Risk per trade (%)","Percent of the account risked on one trade. This drives position size.","e.g. 0.25 = 0.25%"],
     riskRR:["Reward:Risk ratio","Take-profit distance relative to the stop distance.","e.g. 1.5 = TP is 1.5x the SL"],

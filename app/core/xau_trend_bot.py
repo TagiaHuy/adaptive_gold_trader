@@ -357,6 +357,21 @@ class XauTrendBot:
     # ------------------------------------------------------------------
     # Entry placement and status
     # ------------------------------------------------------------------
+    def _safe_buffer(
+        self, cfg: XauTrendSettings, atr: float, spec: Any, spread: float = 0.0
+    ) -> float:
+        """Entry distance that is always legal for this broker.
+
+        A very small ``entry_buffer_atr`` (e.g. 0.1) can put stop orders inside
+        the spread / minimum stop distance, which MT5 rejects as "Invalid
+        price". Keep a safe floor: a quarter ATR, half the spread plus two stop
+        levels, and a few points.
+        """
+        point = max(float(getattr(spec, "point", 0.01) or 0.01), 1e-9)
+        stops = float(getattr(spec, "stop_level", 0.0) or 0.0) * point
+        floor = max(0.25 * atr, spread * 0.5 + stops * 2.0, point * 5.0)
+        return max(cfg.entry_buffer_atr * atr, floor)
+
     def _place_pair(
         self,
         cfg: XauTrendSettings,
@@ -370,63 +385,79 @@ class XauTrendBot:
         action: str,
         tick_provider: Any = None,
     ) -> dict[str, Any]:
-        # Refresh the quote right before pricing the stops: gold can move enough
-        # in a few milliseconds to put a tight stop inside the market.
-        if callable(tick_provider):
-            try:
-                fresh = tick_provider()
-            except Exception:
-                fresh = None
-            if (
-                fresh is not None
-                and float(getattr(fresh, "ask", 0.0) or 0.0) > 0
-                and float(getattr(fresh, "bid", 0.0) or 0.0) > 0
-                and float(fresh.ask) > float(fresh.bid)
-            ):
-                tick = fresh
-        bid = float(tick.bid)
-        ask = float(tick.ask)
-        upper = max(bid, ask)
-        lower = min(bid, ask)
-        self._last_mid = (upper + lower) / 2.0
-        self._last_trail_side = None
-        buffer = cfg.entry_buffer_atr * atr
-        buy_price = self._round(upper + buffer, spec)
-        sell_price = self._round(lower - buffer, spec)
+        """Place the Buy Stop / Sell Stop pair, widening once if rejected."""
+        entries: list[dict[str, Any]] = []
+        ok = False
+        extra = 0.0
         stop_dist = cfg.stop_atr * atr
         volume = self._volume(spec)
-        entries: list[dict[str, Any]] = []
-        for direction, price, stop in (
-            (TradeDirection.BUY, buy_price, buy_price - stop_dist),
-            (TradeDirection.SELL, sell_price, sell_price + stop_dist),
-        ):
-            try:
-                order = builder.build(
-                    direction=direction,
-                    volume=volume,
-                    spec=spec,
-                    price=price,
-                    stop_loss=self._round(stop, spec),
-                    take_profit=None,
-                    strategy="xau_trend",
-                    comment=COMMENT_TAG,
-                )
-                result = broker.place_stop_order(order, price)
-                entries.append(
-                    {
-                        "direction": str(direction),
-                        "price": price,
-                        "stop_loss": self._round(stop, spec),
-                        "ticket": getattr(result, "broker_ticket", None),
-                        "status": str(getattr(result, "status", "")),
-                        "reason": getattr(result, "reason", None),
-                    }
-                )
-            except Exception as exc:  # keep the other side alive
-                entries.append(
-                    {"direction": str(direction), "price": price, "error": str(exc)}
-                )
-        ok = any(item.get("ticket") for item in entries)
+        for attempt in (1, 2):
+            # Refresh the quote right before pricing the stops: gold can move
+            # enough in a few milliseconds to put a tight stop inside the market.
+            if callable(tick_provider):
+                try:
+                    fresh = tick_provider()
+                except Exception:
+                    fresh = None
+                if (
+                    fresh is not None
+                    and float(getattr(fresh, "ask", 0.0) or 0.0) > 0
+                    and float(getattr(fresh, "bid", 0.0) or 0.0) > 0
+                    and float(fresh.ask) > float(fresh.bid)
+                ):
+                    tick = fresh
+            bid = float(tick.bid)
+            ask = float(tick.ask)
+            upper = max(bid, ask)
+            lower = min(bid, ask)
+            spread = upper - lower
+            buffer = self._safe_buffer(cfg, atr, spec, spread) + extra
+            buy_price = self._round(upper + buffer, spec)
+            sell_price = self._round(lower - buffer, spec)
+            self._last_mid = (upper + lower) / 2.0
+            self._last_trail_side = None
+            entries = []
+            for direction, price, stop in (
+                (TradeDirection.BUY, buy_price, buy_price - stop_dist),
+                (TradeDirection.SELL, sell_price, sell_price + stop_dist),
+            ):
+                try:
+                    order = builder.build(
+                        direction=direction,
+                        volume=volume,
+                        spec=spec,
+                        price=price,
+                        stop_loss=self._round(stop, spec),
+                        take_profit=None,
+                        strategy="xau_trend",
+                        comment=COMMENT_TAG,
+                    )
+                    result = broker.place_stop_order(order, price)
+                    entries.append(
+                        {
+                            "direction": str(direction),
+                            "price": price,
+                            "stop_loss": self._round(stop, spec),
+                            "ticket": getattr(result, "broker_ticket", None),
+                            "status": str(getattr(result, "status", "")),
+                            "reason": getattr(result, "reason", None),
+                            "attempt": attempt,
+                        }
+                    )
+                except Exception as exc:  # keep the other side alive
+                    entries.append(
+                        {
+                            "direction": str(direction),
+                            "price": price,
+                            "attempt": attempt,
+                            "error": str(exc),
+                        }
+                    )
+            ok = any(item.get("ticket") for item in entries)
+            if ok:
+                break
+            # Rejected (usually "Invalid price" in fast gold): widen once.
+            extra = max(buffer * 0.5, atr * 0.25)
         return self._snapshot(
             cfg, trend, strength, atr,
             "entries_placed" if ok else "place_failed",
@@ -476,10 +507,10 @@ class XauTrendBot:
             return "pending"
         point = max(float(getattr(spec, "point", 0.01) or 0.01), 1e-9)
         step = max(point * 2.0, cfg.reprice_step_atr * atr)
-        buffer = cfg.entry_buffer_atr * atr
         stop_dist = cfg.stop_atr * atr
         upper = max(float(tick.bid), float(tick.ask))
         lower = min(float(tick.bid), float(tick.ask))
+        buffer = self._safe_buffer(cfg, atr, spec, upper - lower)
         mid = (upper + lower) / 2.0
         prev_mid = self._last_mid
         self._last_mid = mid

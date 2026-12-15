@@ -110,7 +110,11 @@ All notable changes to the Adaptive Gold Trader are documented here.
   tiny profit waits instead of firing an invalid stop. As soon as the position closes
   (SL hit) the bot immediately re-arms a fresh trailing pair. Placement
   refreshes the quote right before pricing (guarding against crossed/stale
-  ticks) and logs `place_failed` reasons. Resting stop re-pricing updates both
+  ticks) and logs `place_failed` reasons. Placement uses a **broker-safe
+  minimum entry distance** (about a quarter ATR, or half the spread plus two
+  stop levels) and retries once with a wider gap if the broker rejects, so a
+  too-small Entry distance can no longer leave the bot with no resting stops.
+  Resting stop re-pricing updates both
   sides in one pass, prioritises the side that drifted furthest, retries
   transient broker rejections and reports persistent failures
   (`reprice_errors` in status + a throttled log line). By default only the stop
