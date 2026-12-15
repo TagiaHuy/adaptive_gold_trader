@@ -88,6 +88,12 @@ All notable changes to the Adaptive Gold Trader are documented here.
   forecast).
 
 ### Added
+- **Settings help icons**: every setting in the Settings panel now shows a small
+  **(i)** icon beside its label. Hover, focus or tap it for a short explanation
+  plus an example (e.g. *Entry distance (ATR): 0.5 = half an ATR away*). Icons are
+  added automatically from a single tip map, so new settings fall back to a
+  generic note instead of breaking the layout. Tooltips are viewport-clamped and
+  close on scroll, Escape or outside click.
 - **Dedicated XAUUSD scalping stop bot (trailing Buy Stop / Sell Stop, SL-only)**:
   new `app/core/xau_trend_bot.py` with a Settings section and a dashboard card.
   It is a **scalping** straddle (M1 profile) that always keeps a **Buy Stop**

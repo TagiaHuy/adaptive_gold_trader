@@ -149,6 +149,13 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
 .bot-block{border:1px solid var(--border);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
 .bot-title{font-weight:650;font-size:13px;text-transform:capitalize}
 .bot-title small{color:var(--muted);font-weight:400;font-size:11px}
+.setting-info{display:inline-grid;place-items:center;width:15px;height:15px;margin-left:5px;border-radius:50%;border:1px solid var(--muted);color:var(--muted);font:italic 700 10px/1 Georgia,serif;cursor:help;vertical-align:middle;user-select:none;flex:0 0 auto}
+.setting-info:hover,.setting-info:focus{border-color:var(--accent);color:var(--accent);outline:none}
+.setting-info:focus-visible{box-shadow:0 0 0 2px rgba(91,140,255,.35)}
+#tipBubble{position:fixed;z-index:2000;max-width:270px;padding:9px 11px;border-radius:9px;background:var(--panel);color:var(--text);border:1px solid var(--border);box-shadow:var(--shadow);font-size:12px;line-height:1.45;pointer-events:none;opacity:0;transform:translateY(4px);transition:opacity .12s ease,transform .12s ease}
+#tipBubble.show{opacity:1;transform:translateY(0)}
+#tipBubble b{display:block;font-size:12px;margin-bottom:3px}
+#tipBubble span{display:block;color:var(--muted);margin-top:5px}
 ::-webkit-scrollbar{width:8px;height:8px}
 ::-webkit-scrollbar-thumb{background:var(--border);border-radius:4px}
 </style>
@@ -319,6 +326,7 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
     </div>
   </div>
 </div>
+<div id="tipBubble" role="tooltip" aria-live="polite"></div>
 <script>
 const byId=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
@@ -327,6 +335,119 @@ const n4=n=>Number(n||0).toLocaleString(undefined,{maximumFractionDigits:4});
 const sign=n=>n>0?'pos':(n<0?'neg':'');
 const pill=(t,c)=>`<span class="pill ${c||''}">${esc(t)}</span>`;
 const kv=pairs=>`<table class="kv">${pairs.map(([k,v])=>`<tr><td>${k}</td><td>${v}</td></tr>`).join('')}</table>`;
+// Per-setting help: [title, explanation, example]
+const SETTING_TIPS=(function(){
+  const tips={
+    savedAccounts:["Saved accounts","Previously saved MT5 connections. Pick one to prefill the form, then click Save & switch account.","Demo 1452225 on VTMarkets-Demo."],
+    accountLogin:["Login","MT5 account number the engine connects to. Changing it reconnects the bot.","e.g. 1452225"],
+    accountPassword:["Password","Password for that MT5 account. Leave blank to keep the stored one.","e.g. blank when only changing symbols"],
+    accountServer:["Server","Broker server name exactly as shown in the MT5 login dialog.","e.g. VTMarkets-Demo"],
+    accountPath:["Terminal path","Optional path to terminal64.exe when MT5 is not in the default folder.","e.g. C:/Program Files/MetaTrader 5/terminal64.exe"],
+    symbolInput:["Primary symbol","Main symbol analysed and traded by the direction bots.","e.g. XAUUSD-VIP"],
+    themeSelect:["Theme","Dashboard colour theme. Does not affect trading.","e.g. Dark"],
+    intervalSelect:["Refresh interval","How often the dashboard polls the API. Shorter is fresher but uses more requests.","e.g. 2 seconds"],
+    symbolsInput:["Trading symbols","Comma separated extra symbols monitored and traded with the primary symbol.","e.g. BTCUSD, XAUUSD, ETHUSD"],
+    xauEnabled:["Bot enabled","Turns the XAUUSD stop-order straddle bot on or off.","e.g. Off during major news"],
+    xauSymbol:["Symbol","Exact broker symbol the stop bot trades. Must match MT5 Market Watch.","e.g. XAUUSD-VIP"],
+    xauTrendTf:["Trend timeframe","Candle timeframe for the trend read and ATR distances. M1 is scalping.","e.g. M1"],
+    xauVolume:["Volume (lots)","Lot size for each stop order.","e.g. 0.01"],
+    xauBuffer:["Entry distance (ATR)","How far beyond price the Buy Stop and Sell Stop rest. Bigger means fewer, safer breakouts.","e.g. 0.5 = half an ATR away"],
+    xauReprice:["Re-price step (ATR)","Only move a resting stop after price drifts this many ATR. Smaller trails tighter but sends more requests.","e.g. 0.10"],
+    xauStop:["Stop (ATR)","Stop-loss distance attached to each stop order.","e.g. 1.0 = one ATR"],
+    xauTrailStart:["Trail start (ATR)","Profit needed before the position SL starts trailing. 0 means trail immediately.","e.g. 0 for scalping"],
+    xauTrailLock:["Lock profit (ATR)","Once trailing, keep the SL at least this many ATR beyond entry to lock profit.","e.g. 0.05"],
+    xauTrailDist:["Trail distance (ATR)","Distance the SL keeps behind price while trailing.","e.g. 0.20"],
+    xauSpread:["Max spread (ATR)","Skip entries while the spread is wider than this fraction of ATR.","e.g. 0.35"],
+    xauCancelOpposite:["Cancel opposite on fill","When one stop fills, cancel the other side (OCO) so only one trade opens.","e.g. On"],
+    xauSingleSide:["Trail one side only","Only the stop behind price trails: price up means the Sell Stop trails up; price down means the Buy Stop trails down. Off trails both.","e.g. On"],
+    riskPerTrade:["Risk per trade (%)","Percent of the account risked on one trade. This drives position size.","e.g. 0.25 = 0.25%"],
+    riskRR:["Reward:Risk ratio","Take-profit distance relative to the stop distance.","e.g. 1.5 = TP is 1.5x the SL"],
+    riskMaxAgg:["Max aggregate risk (%)","Maximum combined open risk across all positions.","e.g. 0.75"],
+    riskSlippage:["Slippage (points)","Allowed price slippage on market orders.","e.g. 1 point"],
+    riskCommission:["Commission per lot","Commission charged per lot, included in P/L estimates.","e.g. 7.0"],
+    riskLowMult:["Low-vol multiplier","Position-size multiplier used in low volatility.","e.g. 0.75 = 75% size"],
+    riskHighMult:["High-vol multiplier","Position-size multiplier used in high volatility.","e.g. 1.35 = 135% size"]
+  };
+  const pair=function(suffix,title,body,example){
+    tips["botBuy"+suffix]=[title,body,example];
+    tips["botSell"+suffix]=[title,body,example];
+  };
+  pair("Enabled","Bot enabled","Turns this direction bot on or off. Off stops new entries; existing trades are still managed.","e.g. Off pauses new buys");
+  pair("TradingStyle","Trading style","Intraday uses M5/M15/H1 with faster exits; swing uses M15/H1/H4 with wider stops and longer holds.","e.g. intraday for day trading");
+  pair("Max","Max orders","Maximum simultaneous open positions this bot may hold per symbol.","e.g. 2");
+  pair("EntryCooldown","Order delay (s)","Minimum seconds between this bot new orders on the same symbol while a limit order is resting. 0 disables it.","e.g. 60 = one order per minute");
+  pair("Mgmt","Profit protection","Enable automatic breakeven and trailing once the trade is in profit.","e.g. On to protect profits");
+  pair("Breakeven","Breakeven ($)","Profit in account currency at which the stop loss moves to the entry price.","e.g. 2.5 = lock at +$2.50");
+  pair("TrailStart","Trailing start ($)","Profit at which the stop loss starts trailing behind price.","e.g. 5 = start trailing at +$5");
+  pair("TrailDist","Trailing distance ($)","Distance the stop loss keeps behind price while trailing.","e.g. 3 = SL stays $3 behind");
+  pair("LimitOrders","Limit orders","Use resting limit orders for better entries instead of immediate market entries.","e.g. On for pullback entries");
+  pair("LimitOffset","Limit offset ($)","How far from the current price the limit order is placed.","e.g. 4 = $4 away");
+  pair("ConfMech","Confidence mechanism","Weighting profile used to score trade confidence: balanced, trend, momentum or forecast.","e.g. trend in strong trends");
+  pair("ForeMech","Forecast mechanism","Model used for the short-term price forecast: balanced, trend, reversion or attack.","e.g. reversion in ranges");
+  pair("AutoOpt","Auto-optimize","Let the bot adapt its mechanism weights from recent results.","e.g. On after 20+ trades");
+  pair("LimitTimeout","Limit timeout (s)","Cancel a resting limit order that has not filled within this many seconds.","e.g. 300 = 5 minutes");
+  pair("CancelStale","Cancel stale limits","Automatically cancel limit orders older than the timeout.","e.g. On in fast markets");
+  pair("Mode","Strategy mode","adaptive auto-picks a strategy, trend follows the trend, counter fades extremes.","e.g. adaptive for mixed markets");
+  pair("CounterMaxLoss","Counter max losses","Consecutive counter-trend losses before counter mode pauses.","e.g. 3 losses");
+  pair("CounterCooldown","Counter cooldown (s)","Pause length after hitting the counter loss limit.","e.g. 1800 = 30 minutes");
+  pair("CounterZ","Counter z-score","How extreme price must be in standard deviations to enter counter-trend.","e.g. 2.0");
+  pair("CounterRsiLow","Counter RSI oversold","RSI level treated as oversold for long counter entries.","e.g. 30");
+  pair("CounterRsiHigh","Counter RSI overbought","RSI level treated as overbought for short counter entries.","e.g. 70");
+  pair("CounterAdx","Counter ADX veto","Skip counter trades when ADX is above this level, meaning the trend is too strong.","e.g. 25");
+  pair("MinConf","Min confidence","Lowest confidence score allowed for an entry, from 0 to 1.","e.g. 0.55");
+  pair("MinAlign","Min trend align","Minimum agreement between the entry direction and the trend, from 0 to 1.","e.g. 0.6");
+  pair("SkipUncertain","Skip uncertain","Do not trade when the market regime is unclear or choppy.","e.g. On in low volatility");
+  pair("CounterFallback","Counter to trend fallback","When counter mode is losing, switch to trend following instead of pausing.","e.g. On for continuous trading");
+  return tips;
+})();
+// SETTING-TIPS-END
+let _tipIcon=null;
+function hideSettingTip(){const b=byId('tipBubble');if(b)b.classList.remove('show');_tipIcon=null;}
+function showSettingTip(icon){
+  const b=byId('tipBubble');if(!b)return;
+  const t=SETTING_TIPS[icon.dataset.tip];
+  if(t){
+    b.innerHTML='<b>'+esc(t[0])+'</b>'+esc(t[1])+(t[2]?'<span>Example: '+esc(t[2])+'</span>':'');
+  }else{
+    b.innerHTML='<b>'+esc(icon.dataset.label||'Setting')+'</b>This value is saved with the bot configuration.';
+  }
+  b.classList.add('show');
+  const r=icon.getBoundingClientRect(),w=b.offsetWidth,h=b.offsetHeight;
+  const x=Math.max(8,Math.min(r.left+r.width/2-w/2,window.innerWidth-w-8));
+  let y=r.bottom+8;
+  if(y+h>window.innerHeight-8)y=Math.max(8,r.top-h-8);
+  b.style.left=x+'px';b.style.top=y+'px';_tipIcon=icon;
+}
+function initSettingTips(){
+  document.querySelectorAll('.modal-body label.row').forEach(row=>{
+    if(row.querySelector('.setting-info'))return;
+    const field=row.querySelector('input,select');
+    if(!field||!field.id)return;
+    const label=row.querySelector('span');
+    if(!label)return;
+    const icon=document.createElement('i');
+    icon.className='setting-info';icon.textContent='i';icon.tabIndex=0;
+    icon.dataset.tip=field.id;icon.dataset.label=label.textContent.trim();
+    icon.setAttribute('role','button');
+    icon.setAttribute('aria-label','Explain '+icon.dataset.label);
+    label.appendChild(icon);
+    const show=()=>showSettingTip(icon);
+    icon.addEventListener('mouseenter',show);
+    icon.addEventListener('focus',show);
+    icon.addEventListener('click',e=>{
+      e.preventDefault();e.stopPropagation();
+      if(_tipIcon===icon&&byId('tipBubble').classList.contains('show')){hideSettingTip();}else{show();}
+    });
+    icon.addEventListener('mouseleave',hideSettingTip);
+    icon.addEventListener('blur',hideSettingTip);
+  });
+  window.addEventListener('scroll',hideSettingTip,{passive:true});
+  window.addEventListener('resize',hideSettingTip);
+  const modalBody=document.querySelector('.modal-body');
+  if(modalBody)modalBody.addEventListener('scroll',hideSettingTip,{passive:true});
+  document.addEventListener('keydown',e=>{if(e.key==='Escape')hideSettingTip();});
+  document.addEventListener('mousedown',e=>{if(!e.target.closest('.setting-info'))hideSettingTip();});
+}
 function dur(s){s=Math.round(s);const m=Math.floor(s/60),h=Math.floor(m/60);return h?`${h}h ${m%60}m`:(m?`${m}m`:`${s}s`);}
 
 const LS={get(k,d){try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v);}catch(e){return d;}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}}};
@@ -816,6 +937,6 @@ byId('intervalSelect').onchange=e=>{settings.interval=Number(e.target.value);sav
 byId('resetBtn').onclick=()=>{settings={theme:'dark',interval:5,hidden:[]};save();applyTheme();applyInterval();applyHidden();};
 
 byId('pendingBody').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const t=b.getAttribute('data-ticket');const act=b.getAttribute('data-act');if(act==='edit'){modifyPending(t,Number(b.getAttribute('data-price')||0));}else if(act==='cancel'){cancelPending(t);}});
-applyTheme();applyInterval();applyHidden();buildToggles();loadSavedAccounts();loadTradingSettings();refresh();
+initSettingTips();applyTheme();applyInterval();applyHidden();buildToggles();loadSavedAccounts();loadTradingSettings();refresh();
 </script>
 </body></html>"""
