@@ -39,6 +39,7 @@ from app.risk.adaptive import (
 )
 from app.strategies.counter_trend import CounterTrendStrategy
 from app.analysis.market_structure_analyzer import MarketStructureAnalyzer
+from app.analysis.price_action import PriceActionAnalyzer, PriceActionSnapshot
 from app.strategies.strategy_registry import StrategyRegistry
 
 _LOG = logging.getLogger("adaptive_gold_trader")
@@ -75,35 +76,36 @@ _BOT_DIRECTION = {"buy": TradeDirection.BUY, "sell": TradeDirection.SELL}
 # column keeps counting across engine restarts instead of resetting to 0.
 _PENDING_TIMES_PATH = os.path.join("data", "pending_times.json")
 
-# Per-bot confidence mechanisms: weights over the four confidence components
-# (entry / trend / profit / prediction) plus the confidence-based exit
-# thresholds. Each bot can pick its own; the loop self-tunes the choice over
+# Per-bot confidence mechanisms: weights over the five confidence components
+# (entry / trend / profit / prediction / price_action) plus the confidence-based
+# exit thresholds. Each bot can pick its own; the loop self-tunes the choice over
 # time from that bot's trade history.
 _CONFIDENCE_MECHANISMS: dict[str, dict[str, float]] = {
-    "balanced":  {"entry": 0.30, "trend": 0.30, "profit": 0.25, "prediction": 0.15,
+    "balanced":  {"entry": 0.25, "trend": 0.25, "profit": 0.22, "prediction": 0.13, "price_action": 0.15,
                   "exit_low": 0.30, "tp_high": 0.80, "ema_alpha": 0.45,
                   "exit_confirmations": 2, "tp_confirmations": 2, "tp_min_r": 0.5,
                   "giveback_min_r": 0.8, "giveback_ratio": 0.5, "stale_seconds": 0},
-    "trend":     {"entry": 0.15, "trend": 0.50, "profit": 0.20, "prediction": 0.15,
+    "trend":     {"entry": 0.12, "trend": 0.42, "profit": 0.18, "prediction": 0.13, "price_action": 0.15,
                   "exit_low": 0.31, "tp_high": 0.82, "ema_alpha": 0.40,
                   "exit_confirmations": 2, "tp_confirmations": 2, "tp_min_r": 0.6,
                   "giveback_min_r": 0.9, "giveback_ratio": 0.5, "stale_seconds": 0},
-    "momentum":  {"entry": 0.20, "trend": 0.20, "profit": 0.40, "prediction": 0.20,
+    "momentum":  {"entry": 0.17, "trend": 0.17, "profit": 0.34, "prediction": 0.17, "price_action": 0.15,
                   "exit_low": 0.30, "tp_high": 0.78, "ema_alpha": 0.50,
                   "exit_confirmations": 2, "tp_confirmations": 2, "tp_min_r": 0.4,
                   "giveback_min_r": 0.7, "giveback_ratio": 0.5, "stale_seconds": 0},
-    "forecast":  {"entry": 0.20, "trend": 0.20, "profit": 0.15, "prediction": 0.45,
+    "forecast":  {"entry": 0.17, "trend": 0.17, "profit": 0.13, "prediction": 0.38, "price_action": 0.15,
                   "exit_low": 0.28, "tp_high": 0.80, "ema_alpha": 0.40,
                   "exit_confirmations": 2, "tp_confirmations": 2, "tp_min_r": 0.5,
                   "giveback_min_r": 0.8, "giveback_ratio": 0.6, "stale_seconds": 0},
 }
-# Per-bot price-forecast mechanisms: weights over the EMA/RSI/MACD/momentum
-# inputs plus a directional threshold and an ATR move multiplier.
+# Per-bot price-forecast mechanisms: weights over the EMA/RSI/MACD/momentum and
+# structural price-action inputs, plus a directional threshold and an ATR move
+# multiplier.
 _FORECAST_MECHANISMS: dict[str, dict[str, float]] = {
-    "balanced":  {"ema": 0.35, "rsi": 0.25, "macd": 0.20, "momentum": 0.20, "threshold": 0.15, "move_mult": 1.5},
-    "trend":     {"ema": 0.50, "rsi": 0.15, "macd": 0.20, "momentum": 0.15, "threshold": 0.15, "move_mult": 1.3},
-    "reversion": {"ema": 0.20, "rsi": 0.45, "macd": 0.15, "momentum": 0.20, "threshold": 0.12, "move_mult": 1.2},
-    "attack":    {"ema": 0.30, "rsi": 0.20, "macd": 0.25, "momentum": 0.25, "threshold": 0.18, "move_mult": 1.8},
+    "balanced":  {"ema": 0.30, "rsi": 0.20, "macd": 0.16, "momentum": 0.16, "price_action": 0.18, "threshold": 0.15, "move_mult": 1.5},
+    "trend":     {"ema": 0.40, "rsi": 0.12, "macd": 0.17, "momentum": 0.13, "price_action": 0.18, "threshold": 0.15, "move_mult": 1.3},
+    "reversion": {"ema": 0.16, "rsi": 0.38, "macd": 0.12, "momentum": 0.16, "price_action": 0.18, "threshold": 0.12, "move_mult": 1.2},
+    "attack":    {"ema": 0.25, "rsi": 0.16, "macd": 0.21, "momentum": 0.20, "price_action": 0.18, "threshold": 0.18, "move_mult": 1.8},
 }
 
 
@@ -161,6 +163,8 @@ class TradingLoop:
         self._data_provider = GoldDataProvider(symbol=self._symbol, timeframe=timeframe)
         self._registry = StrategyRegistry()
         self._selector = StrategySelector()
+        # Structural price-action read shared by forecast / entries / confidence.
+        self._price_action = PriceActionAnalyzer()
         self._risk = RiskManager.default()
         self._builder = OrderBuilder(
             symbol=self._symbol,
@@ -651,6 +655,44 @@ class TradingLoop:
         remaining = delay - (time.time() - newest)
         return remaining if remaining > 0 else 0.0
 
+    def _price_action_snapshot(
+        self,
+        candles: list[Candle],
+        atr: float | None = None,
+        enabled: bool = True,
+    ) -> PriceActionSnapshot:
+        """Price-action read for a candle series (empty snapshot if disabled)."""
+        if not enabled or not candles:
+            return PriceActionSnapshot()
+        try:
+            return self._price_action.analyze(candles, atr)
+        except Exception as exc:
+            _LOG.warning("price action analysis failed: %s", exc)
+            return PriceActionSnapshot()
+
+    def _apply_price_action(
+        self,
+        confidence: float,
+        alignment: float,
+        pa: PriceActionSnapshot,
+        bot_cfg: dict[str, Any],
+    ) -> tuple[float, str | None]:
+        """Blend price action into signal confidence and gate hard conflicts.
+
+        Agreement scales the raw confidence by 0.80x..1.20x; a high-confidence
+        read that strongly opposes the trade blocks the entry outright.
+        """
+        base = max(0.0, min(1.0, float(confidence)))
+        if not bool(bot_cfg.get("price_action_enabled", True)):
+            return base, None
+        effective = max(0.0, min(1.0, base * (0.80 + 0.40 * float(alignment))))
+        if bool(bot_cfg.get("price_action_conflict_gate", True)):
+            min_conf = float(bot_cfg.get("price_action_min_confidence", 0.55))
+            max_align = float(bot_cfg.get("price_action_conflict_alignment", 0.25))
+            if pa.confidence >= min_conf and alignment <= max_align:
+                return effective, "pa_conflict"
+        return effective, None
+
     def _enrich_plan(self, style: str, plan: dict[str, Any]) -> None:
         """Attach a human-readable 'thinking' trace, market state and what the
         bot is waiting for, so the dashboard can show the bot's reasoning for
@@ -716,6 +758,21 @@ class TradingLoop:
                     best.get("reward_risk"),
                 )
             )
+        pa = plan.get("price_action") or {}
+        if pa:
+            detail = " | ".join(
+                str(x) for x in (pa.get("structure"), pa.get("pattern"), pa.get("location"))
+                if x
+            )
+            thinking.append(
+                "Price action: %s — bias %+.2f (conf %.2f, align %.2f)."
+                % (
+                    detail or "neutral",
+                    float(pa.get("bias", 0.0) or 0.0),
+                    float(pa.get("confidence", 0.0) or 0.0),
+                    float(pa.get("alignment", 0.5) or 0.5),
+                )
+            )
 
         if decision == "market_closed":
             thinking.append("Market is closed; no orders can be placed now.")
@@ -766,6 +823,9 @@ class TradingLoop:
         elif decision == "no_confluence":
             thinking.append("Signal direction conflicts with the higher-timeframe trend.")
             waiting = "Waiting for a setup aligned with the higher-timeframe trend."
+        elif decision == "pa_conflict":
+            thinking.append("Price action strongly opposes this setup (structure/pattern conflict).")
+            waiting = "Waiting for price action to align with the signal before entering."
         elif decision == "uncertain_regime":
             thinking.append("Market regime is indeterminate right now.")
             waiting = "Waiting for a clearer regime (trending or ranging)."
@@ -1122,21 +1182,24 @@ class TradingLoop:
         candles: list[Candle],
         atr: float,
         mechanism: str | None = None,
+        use_price_action: bool = True,
     ) -> dict[str, Any]:
         """Forecast the likely next short-horizon price move.
 
-        Blends EMA slope, RSI, MACD histogram and recent price momentum into a
-        directional score in [-1, 1] with a probability and expected move size
-        (price units). Positive = expected up, negative = expected down. The
-        component weights, threshold and move multiplier come from the bot's
-        configured forecast *mechanism*, so each bot can weight the inputs
-        differently and the selection self-tunes over time.
+        Blends EMA slope, RSI, MACD histogram, recent momentum and a structural
+        **price-action** vote into a directional score in [-1, 1] with a
+        probability and expected move size (price units). Positive = expected up,
+        negative = expected down. The component weights, threshold and move
+        multiplier come from the bot's configured forecast *mechanism*, so each
+        bot can weight the inputs differently and the selection self-tunes.
         """
         mech_name = mechanism if mechanism in _FORECAST_MECHANISMS else "balanced"
         mech = _FORECAST_MECHANISMS[mech_name]
+        pa = self._price_action_snapshot(candles, atr, enabled=use_price_action)
         flat = {
             "direction": "flat", "score": 0.0, "probability": 0.0,
             "predicted_move": 0.0, "mechanism": mech_name,
+            "price_action": pa.as_dict(),
         }
         lookback = min(len(candles), 50)
         if lookback < 20 or atr <= 0:
@@ -1159,6 +1222,7 @@ class TradingLoop:
         w_rsi = mech["rsi"]
         w_macd = mech["macd"]
         w_mom = mech["momentum"]
+        w_pa = float(mech.get("price_action", 0.0))
         wsum = (w_ema + w_rsi + w_macd + w_mom) or 1.0
         score = (
             w_ema * _clamp((ema_fast - ema_slow) / (atr * 0.5 + 1e-9))
@@ -1166,6 +1230,12 @@ class TradingLoop:
             + w_macd * _clamp(hist_last / (atr + 1e-9))
             + w_mom * _clamp(recent / (atr + 1e-9))
         ) / wsum
+
+        # Structural price action votes with its own weight, scaled by how
+        # confident the read is (neutral read contributes nothing).
+        pa_vote = float(pa.bias) * float(pa.confidence)
+        if w_pa > 0 and pa_vote:
+            score = (score * wsum + w_pa * pa_vote) / (wsum + w_pa)
         score = _clamp(score)
         threshold = mech["threshold"]
         if score > threshold:
@@ -1180,6 +1250,7 @@ class TradingLoop:
             "probability": round(min(1.0, abs(score)), 4),
             "predicted_move": round(score * atr * mech["move_mult"], 5),
             "mechanism": mech_name,
+            "price_action": pa.as_dict(),
         }
 
     def _compute_strategy_stats(self) -> dict[str, dict[str, dict[str, Any]]]:
@@ -1421,6 +1492,14 @@ class TradingLoop:
             "intent": f"[{style}] regime {str(regime)}; selecting strategies...",
         }
 
+        # Structural price action is computed once per evaluation (cheap) so it
+        # is available to the entry filter *and* visible on the dashboard even
+        # when no strategy produces a signal.
+        atr_value = self._compute_atr(candles) or (float(candles[-1].close) * 0.005)
+        pa_enabled = bool(bot_cfg.get("price_action_enabled", True))
+        pa = self._price_action_snapshot(candles, atr_value, enabled=pa_enabled)
+        self._state.planning["price_action"] = {**pa.as_dict(), "alignment": None}
+
         # Guard: avoid trading an indeterminate market (unless explicitly counter).
         skip_uncertain = bool(bot_cfg.get("skip_uncertain_regime", True))
         regime_val = str(getattr(regime, "value", regime)).lower()
@@ -1535,25 +1614,53 @@ class TradingLoop:
         confidence = float(best_sig.get("confidence", 0.0))
         digits = int(getattr(spec, "digits", 2) or 2)
 
+        # --- Price action: structural read for this setup -------------------
+        dir_sign = 1 if direction == TradeDirection.BUY else -1
+        pa_alignment = pa.alignment(dir_sign)
+        effective_conf, pa_block = self._apply_price_action(
+            confidence, pa_alignment, pa, bot_cfg
+        )
+        self._state.planning["price_action"] = {
+            **pa.as_dict(),
+            "alignment": round(pa_alignment, 4),
+            "raw_confidence": round(confidence, 4),
+            "effective_confidence": round(effective_conf, 4),
+        }
+
         # --- Signal-quality gates (accuracy upgrade) ---
         # Record the candidate so the dashboard can show why we did/didn't act.
         self._state.planning["best_signal"] = {
             "strategy": best_name,
             "direction": str(direction),
-            "confidence": round(confidence, 3),
+            "confidence": round(effective_conf, 3),
+            "raw_confidence": round(confidence, 3),
         }
+        if pa_block:
+            self._state.planning["decision"] = pa_block
+            self._state.planning["intent"] = (
+                f"[{style}] {str(direction).upper()} blocked by price action "
+                f"({pa.structure}, bias {pa.bias:+.2f}, align {pa_alignment:.2f}) — skipped"
+            )
+            return
+        confidence = effective_conf
+
         min_conf = float(bot_cfg.get("min_confidence", 0.5))
         if confidence < min_conf:
             self._state.planning["decision"] = "low_confidence"
             self._state.planning["intent"] = (
                 f"[{style}] best {best_name} conf {confidence:.2f} "
+                f"(price-action adj, raw {float(best_sig.get('confidence', 0.0)):.2f}) "
                 f"< {min_conf:.2f} — skipped"
             )
             return
         if mode != "counter":
             min_align = float(bot_cfg.get("min_trend_alignment", 0.55))
-            dir_sign = 1 if direction == TradeDirection.BUY else -1
-            align = self._trend_alignment(self._state.timeframe_context or {}, dir_sign)
+            tf_ctx = (
+                (self._state.timeframe_contexts or {}).get(self._symbol)
+                or self._state.timeframe_context
+                or {}
+            )
+            align = self._trend_alignment(tf_ctx, dir_sign)
             if align < min_align:
                 self._state.planning["decision"] = "no_confluence"
                 self._state.planning["intent"] = (
@@ -1562,8 +1669,9 @@ class TradingLoop:
                 )
                 return
 
-        # Volatility reference (price units) used for stops AND the smart entry.
-        atr_value = self._compute_atr(candles) or (signal_price * 0.005)
+        # Conflicting price action -> demand a deeper pullback on limit entries.
+        if limit_orders and pa_alignment < 0.45:
+            limit_offset *= 1.0 + (0.45 - pa_alignment)
 
         # Calculate the best price to place the order:
         #  - market orders use the correct side of the book (ask for BUY / bid for SELL)
@@ -1939,7 +2047,10 @@ class TradingLoop:
 
         forecast_mech = str(cfg.get("forecast_mechanism", "balanced"))
         prediction = (
-            self._predict_price_adjustment(candles, atr, forecast_mech)
+            self._predict_price_adjustment(
+                candles, atr, forecast_mech,
+                use_price_action=bool(cfg.get("price_action_enabled", True)),
+            )
             if atr > 0
             else {"direction": "flat", "score": 0.0, "probability": 0.0,
                   "predicted_move": 0.0, "mechanism": forecast_mech}
@@ -2134,7 +2245,10 @@ class TradingLoop:
         # ----- price forecast drives the management decision (per-bot) -----
         forecast_mech = str(cfg.get("forecast_mechanism", "balanced"))
         prediction = (
-            self._predict_price_adjustment(candles, atr, forecast_mech)
+            self._predict_price_adjustment(
+                candles, atr, forecast_mech,
+                use_price_action=bool(cfg.get("price_action_enabled", True)),
+            )
             if atr > 0
             else {"direction": "flat", "score": 0.0, "probability": 0.0,
                   "predicted_move": 0.0, "mechanism": forecast_mech}
@@ -2325,12 +2439,25 @@ class TradingLoop:
         w_trend = float(cm.get("trend", 0.30))
         w_profit = float(cm.get("profit", 0.25))
         w_pred = float(cm.get("prediction", 0.15))
-        wsum = (w_ent + w_trend + w_profit + w_pred) or 1.0
+        w_pa = float(cm.get("price_action", 0.15))
+
+        # Structural price-action score for this position's direction. Uses the
+        # forecast's embedded snapshot; neutral when absent/disabled.
+        pa_info = pred.get("price_action") or {}
+        pa_bias = float(pa_info.get("bias", 0.0) or 0.0)
+        pa_conf = float(pa_info.get("confidence", 0.0) or 0.0)
+        if pa_conf > 0:
+            pa_score = 0.5 + 0.5 * max(-1.0, min(1.0, direction * pa_bias))
+        else:
+            pa_score = 0.5
+
+        wsum = (w_ent + w_trend + w_profit + w_pred + w_pa) or 1.0
         raw = (
             w_ent * entry_conf
             + w_trend * trend_score
             + w_profit * profit_score
             + w_pred * prediction_score
+            + w_pa * pa_score
         ) / wsum
         raw = max(0.0, min(1.0, raw - spread_penalty))
 
@@ -2367,6 +2494,7 @@ class TradingLoop:
         conf["trend_score"] = round(trend_score, 4)
         conf["profit_score"] = round(profit_score, 4)
         conf["prediction_score"] = round(prediction_score, 4)
+        conf["price_action_score"] = round(pa_score, 4)
         conf["pnl_price"] = round(pnl_price, 2)
         if r_multiple is not None:
             conf["r_multiple"] = round(r_multiple, 4)

@@ -88,6 +88,23 @@ All notable changes to the Adaptive Gold Trader are documented here.
   forecast).
 
 ### Added
+- **Structural price-action engine** (`app/analysis/price_action.py`): a new
+  deterministic read that turns candles into a `PriceActionSnapshot` —
+  swing **structure** (BOS / CHoCH), **candlestick patterns** (engulfing, pin bar,
+  inside bar, doji, momentum), **fair value gaps** and **order blocks** (with
+  distance in ATR), **premium / discount location** and nearest swing
+  support/resistance — summarized as a directional `bias` (−1…1), a `confidence`
+  (0…1) and an `alignment(direction)` helper. It is wired into three places:
+  - **Forecast**: `_predict_price_adjustment` adds the PA vote (weight 0.18 in
+    every forecast mechanism, scaled by its confidence) and returns the snapshot
+    with the forecast;
+  - **Order decision**: signal confidence is scaled ×0.80–1.20 by PA alignment, a
+    high-confidence opposing read blocks the entry (`pa_conflict`), conflicting
+    PA deepens limit-order pullbacks, and a per-bot **Price action** toggle
+    (`price_action_enabled`, Settings) enables/disables it;
+  - **Confidence mechanism**: every mechanism gains a `price_action` component
+    (15%), positions report `price_action_score`, and the dashboard planning
+    trace explains the PA read behind each bot decision.
 - **Per-bot trading style (intraday / swing — no scalping)**: each direction bot
   now has a `trading_style` profile selected in Settings. **Intraday** analyses
   M5/M15/H1 with a shallower ATR pullback (0.30) and a tighter spread filter
