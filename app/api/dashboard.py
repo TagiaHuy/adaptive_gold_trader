@@ -508,7 +508,11 @@ function renderXau(x){
   if(!x||x.enabled===false){byId('xauBody').innerHTML='<span class="muted">disabled</span>';return;}
   const trend=(x.trend||'none').toUpperCase();
   const trendPill=trend==='UP'?pill('UP','green'):trend==='DOWN'?pill('DOWN','red'):pill('NONE','amber');
-  const pend=(x.pending||[]).map(p=>pill((p.side==='buy'?'Buy Stop ':'Sell Stop ')+n2(p.price),p.side==='buy'?'green':'red')).join(' ')||'<span class="muted">none</span>';
+  const pend=(x.pending||[]).length
+    ? (x.pending||[]).map(p=>pill((p.side==='buy'?'Buy Stop ':'Sell Stop ')+n2(p.price),p.side==='buy'?'green':'red')).join(' ')
+    : (x.position
+        ? '<span class="muted">cancelled on fill (OCO) — pair re-arms when this trade closes</span>'
+        : '<span class="muted">none</span>');
   const pos=x.position
     ? kv([['Ticket',esc(x.position.ticket)],['Side',x.position.side==='buy'?pill('BUY','green'):pill('SELL','red')],['Entry',n2(x.position.entry)],['SL',n2(x.position.sl)],['Open P/L',n2(x.position.profit)],['Trail locked',x.trail_locked?pill('ON','green'):pill('OFF','amber')]])
     : '<span class="muted">flat — waiting for a stop trigger</span>';

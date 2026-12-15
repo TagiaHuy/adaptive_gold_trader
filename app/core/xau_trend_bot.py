@@ -293,7 +293,30 @@ class XauTrendBot:
                         else candidate < sl - min_step
                     )
                     if improves:
-                        if broker.modify_position(ticket, candidate, 0.0):
+                        ok = broker.modify_position(ticket, candidate, 0.0)
+                        if not ok:
+                            # Transient rejection (price moved inside the gap):
+                            # retry, then step slightly further from price.
+                            time.sleep(0.12)
+                            ok = broker.modify_position(ticket, candidate, 0.0)
+                        if not ok:
+                            alt = self._round(
+                                candidate - min_gap * 0.5
+                                if ptype == 0
+                                else candidate + min_gap * 0.5,
+                                spec,
+                            )
+                            alt_improves = sl <= 0 or (
+                                alt > sl + min_step
+                                if ptype == 0
+                                else alt < sl - min_step
+                            )
+                            if alt_improves:
+                                time.sleep(0.1)
+                                ok = broker.modify_position(ticket, alt, 0.0)
+                                if ok:
+                                    candidate = alt
+                        if ok:
                             sl = candidate
                             pos["sl"] = candidate
                             trail_locked = True
@@ -316,42 +339,53 @@ class XauTrendBot:
                 trail_locked=trail_locked, profit=profit,
             )
 
-        # 2) Position closed (SL hit / manual): re-arm immediately.
+        # 2) Flat: always keep a complete Buy Stop + Sell Stop pair alive.
+        buys = [o for o in ours_pending if self._is_buy_order(o)]
+        sells = [o for o in ours_pending if not self._is_buy_order(o)]
+        # De-duplicate only true duplicates: never cancel a lone survivor.
+        for order in buys[1:] + sells[1:]:
+            broker.cancel_order(order.get("ticket"))
+        buys = buys[:1]
+        sells = sells[:1]
+        ours_pending = buys + sells
         if self._had_position:
-            for order in ours_pending:
-                broker.cancel_order(order.get("ticket"))
             self._had_position = False
-            ours_pending = []
-            action = "rearmed"
-        elif ours_pending:
-            buys = [o for o in ours_pending if self._is_buy_order(o)]
-            sells = [o for o in ours_pending if not self._is_buy_order(o)]
-            if len(buys) == 1 and len(sells) == 1:
-                # Both stop orders rest -> keep them trailing the current price.
-                action = self._reprice_pair(
-                    cfg, buys[0], sells[0], tick, spec, broker, atr
-                )
-                return self._snapshot(
-                    cfg, trend, strength, atr, action,
-                    ours_pos=[], ours_pending=ours_pending, trail_locked=False,
-                )
-            # Orphaned/duplicate stop orders -> clean up and re-arm a fresh pair.
-            for order in ours_pending:
-                broker.cancel_order(order.get("ticket"))
-            ours_pending = []
             action = "rearmed"
         else:
             action = "placing"
 
-        # 3) Spread guard, then place a fresh Buy Stop / Sell Stop pair.
+        if buys and sells:
+            if action == "placing":
+                action = self._reprice_pair(
+                    cfg, buys[0], sells[0], tick, spec, broker, atr
+                )
+                if action != "repriced":
+                    action = "pending"
+            return self._snapshot(
+                cfg, trend, strength, atr, action,
+                ours_pos=[], ours_pending=ours_pending, trail_locked=False,
+            )
+
+        # Spread guard before adding to / creating the pair.
         spread = ask - bid
         if spread > cfg.max_spread_atr * atr:
             return self._snapshot(
                 cfg, trend, strength, atr, "spread_too_wide",
-                ours_pos=[], ours_pending=[], trail_locked=False,
+                ours_pos=[], ours_pending=ours_pending, trail_locked=False,
+            )
+
+        if buys or sells:
+            # One side survived (e.g. an OCO-off fill or an external cancel):
+            # add the missing side instead of deleting the untouched order.
+            missing = TradeDirection.SELL if buys else TradeDirection.BUY
+            return self._place_pair(
+                cfg, trend, strength, atr, tick, spec, builder, broker,
+                "pair_completed", tick_provider, sides=(missing,),
+                keep=ours_pending,
             )
         return self._place_pair(
-            cfg, trend, strength, atr, tick, spec, builder, broker, action, tick_provider
+            cfg, trend, strength, atr, tick, spec, builder, broker, action,
+            tick_provider,
         )
 
     # ------------------------------------------------------------------
@@ -384,8 +418,11 @@ class XauTrendBot:
         broker: Any,
         action: str,
         tick_provider: Any = None,
+        sides: tuple[TradeDirection, ...] | None = None,
+        keep: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """Place the Buy Stop / Sell Stop pair, widening once if rejected."""
+        """Place the requested side(s); never leave half a straddle resting."""
+        wanted = sides or (TradeDirection.BUY, TradeDirection.SELL)
         entries: list[dict[str, Any]] = []
         ok = False
         extra = 0.0
@@ -421,6 +458,8 @@ class XauTrendBot:
                 (TradeDirection.BUY, buy_price, buy_price - stop_dist),
                 (TradeDirection.SELL, sell_price, sell_price + stop_dist),
             ):
+                if direction not in wanted:
+                    continue
                 try:
                     order = builder.build(
                         direction=direction,
@@ -453,15 +492,37 @@ class XauTrendBot:
                             "error": str(exc),
                         }
                     )
-            ok = any(item.get("ticket") for item in entries)
-            if ok:
-                break
-            # Rejected (usually "Invalid price" in fast gold): widen once.
-            extra = max(buffer * 0.5, atr * 0.25)
+            placed = [item for item in entries if item.get("ticket")]
+            ok = len(placed) == len(wanted)
+            if not ok:
+                # Never leave a half straddle resting: drop whatever did fill,
+                # widen the distance and retry the whole request once.
+                for item in placed:
+                    broker.cancel_order(item["ticket"])
+                    item["ticket"] = None
+                    item["status"] = "cancelled_partial"
+                extra = max(buffer * 0.5, atr * 0.25)
+                continue
+            break
+        shown = list(keep or [])
+        for item in entries:
+            if not item.get("ticket"):
+                continue
+            is_buy = "buy" in str(item.get("direction", "")).lower()
+            shown.append(
+                {
+                    "ticket": str(item["ticket"]),
+                    "type": 4 if is_buy else 5,
+                    "price_open": float(item.get("price") or 0.0),
+                    "comment": COMMENT_TAG,
+                }
+            )
         return self._snapshot(
             cfg, trend, strength, atr,
-            "entries_placed" if ok else "place_failed",
-            ours_pos=[], ours_pending=[], trail_locked=False, entries=entries,
+            "pair_completed" if ok and keep is not None
+            else "entries_placed" if ok else "place_failed",
+            ours_pos=[], ours_pending=shown if keep is not None else [],
+            trail_locked=False, entries=entries,
         )
 
     def _reprice_pair(

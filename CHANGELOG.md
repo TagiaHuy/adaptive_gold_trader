@@ -114,6 +114,12 @@ All notable changes to the Adaptive Gold Trader are documented here.
   minimum entry distance** (about a quarter ATR, or half the spread plus two
   stop levels) and retries once with a wider gap if the broker rejects, so a
   too-small Entry distance can no longer leave the bot with no resting stops.
+  Placement is **all-or-nothing**: if only one side fills, that half is removed
+  and the pair is retried with a wider gap (no orphan for the cleanup to
+  cancel). A lone surviving stop is never deleted — the missing side is added so
+  both stops are visible together again, and true duplicates are pruned to one
+  per side. Position SL updates retry once (and step slightly outward) before
+  reporting `trail_failed`.
   Resting stop re-pricing updates both
   sides in one pass, prioritises the side that drifted furthest, retries
   transient broker rejections and reports persistent failures
