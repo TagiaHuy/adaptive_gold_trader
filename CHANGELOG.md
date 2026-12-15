@@ -102,7 +102,13 @@ All notable changes to the Adaptive Gold Trader are documented here.
   (`trail_failed` + diagnostics) and retried. As soon as the position closes
   (SL hit) the bot immediately re-arms a fresh trailing pair. Placement
   refreshes the quote right before pricing (guarding against crossed/stale
-  ticks) and logs `place_failed` reasons. Tunables (symbol, timeframe, volume,
+  ticks) and logs `place_failed` reasons. Resting stop re-pricing updates both
+  sides in one pass, prioritises the side that drifted furthest, retries
+  transient broker rejections and reports persistent failures
+  (`reprice_errors` in status + a throttled log line). The engine also enforces
+  a single running instance via a PID startup lock (`data/engine.lock`) and a
+  port check, so two servers cannot fight over the same orders. Tunables
+  (symbol, timeframe, volume,
   entry distance, stop, trail start/lock/distance, re-price step, spread guard,
   OCO toggle) live in `xau_trend` settings; live state is exposed at
   `GET /api/xau-trend`. Orders are tagged `xau_trend` and excluded from the

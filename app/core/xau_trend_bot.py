@@ -89,6 +89,7 @@ class XauTrendBot:
         self._had_position = False
         self._last_reprice = 0.0
         self._last_error: str | None = None
+        self._last_reprice_errors: list[dict[str, Any]] = []
         self._status: dict[str, Any] = {
             "enabled": False,
             "symbol": self.settings.symbol,
@@ -202,6 +203,7 @@ class XauTrendBot:
         bid = float(tick.bid)
         ask = float(tick.ask)
         self._last_error = None
+        self._last_reprice_errors = []
         atr = self._atr(candles)
         if atr <= 0:
             atr = max(ask - bid, 0.0) or 0.01
@@ -456,7 +458,7 @@ class XauTrendBot:
         stop_dist = cfg.stop_atr * atr
         upper = max(float(tick.bid), float(tick.ask))
         lower = min(float(tick.bid), float(tick.ask))
-        moved = False
+        planned: list[tuple[float, dict[str, Any], bool, float, float]] = []
         for order in orders:
             is_buy = self._is_buy_order(order)
             target = self._round(
@@ -464,17 +466,48 @@ class XauTrendBot:
                 spec,
             )
             current = float(order.get("price_open", order.get("price", 0.0)) or 0.0)
-            if abs(target - current) < step:
+            drift = abs(target - current)
+            if drift < step:
                 continue
-            stop = target - stop_dist if is_buy else target + stop_dist
-            if broker.modify_order(
-                order.get("ticket"),
-                price=target,
-                stop_loss=self._round(stop, spec),
-            ):
+            planned.append((drift, order, is_buy, target, current))
+        # Update the side that drifted furthest first, so a throttled/soft-rejected
+        # request cannot starve the more urgent half of the straddle.
+        planned.sort(key=lambda item: item[0], reverse=True)
+        moved = False
+        failures: list[dict[str, Any]] = []
+        for drift, order, is_buy, target, current in planned:
+            stop = self._round(
+                target - stop_dist if is_buy else target + stop_dist, spec
+            )
+            ok = broker.modify_order(
+                order.get("ticket"), price=target, stop_loss=stop
+            )
+            if not ok:
+                # Transient broker rejections (busy / stale order context) are
+                # common when both sides move in the same tick: retry once.
+                time.sleep(0.15)
+                ok = broker.modify_order(
+                    order.get("ticket"), price=target, stop_loss=stop
+                )
+            if ok:
                 order["price_open"] = target
-                order["sl"] = self._round(stop, spec)
+                order["sl"] = stop
                 moved = True
+                continue
+            err = getattr(broker, "last_order_error", None)
+            failures.append(
+                {
+                    "ticket": str(order.get("ticket", "")),
+                    "side": "buy" if is_buy else "sell",
+                    "target": target,
+                    "current": current,
+                    "drift": round(drift, 5),
+                    "retcode": err[0] if err else None,
+                    "reason": err[1] if err else "modify rejected",
+                }
+            )
+        if failures:
+            self._last_reprice_errors = failures
         if moved:
             self._last_reprice = now
             return "repriced"
@@ -538,6 +571,8 @@ class XauTrendBot:
             status["entries"] = entries
         if self._last_error:
             status["error"] = self._last_error
+        if self._last_reprice_errors:
+            status["reprice_errors"] = list(self._last_reprice_errors)
         self._status = status
         return dict(status)
 

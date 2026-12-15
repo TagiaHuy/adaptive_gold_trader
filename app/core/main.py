@@ -7,7 +7,9 @@ and exposes the FastAPI application. Live trading is disabled by design.
 from __future__ import annotations
 
 import logging
+import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 
@@ -25,6 +27,91 @@ from app.storage.repository import (
 )
 
 _LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
+_ENGINE_MUTEX = None
+_LOCK_PATH = Path(__file__).resolve().parents[2] / "data" / "engine.lock"
+
+
+def _pid_alive(pid: int) -> bool:
+    """True when a process with this PID is still running."""
+    if pid <= 0:
+        return False
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.OpenProcess(0x1000, False, int(pid))  # QUERY_LIMITED_INFORMATION
+    if not handle:
+        return False
+    code = ctypes.c_ulong()
+    kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+    kernel32.CloseHandle(handle)
+    return code.value == 259  # STILL_ACTIVE
+
+
+def _acquire_startup_lock(path: Path | None = None) -> bool:
+    """Create data/engine.lock unless a live engine already holds it.
+
+    This runs before the (slow) MT5 initialisation so a duplicate process exits
+    immediately instead of hanging and later fighting over the port/orders.
+    """
+    lock = path or _LOCK_PATH
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_RDWR)
+        except FileExistsError:
+            try:
+                pid = int(lock.read_text(encoding="utf-8").strip() or "0")
+            except (OSError, ValueError):
+                pid = 0
+            if _pid_alive(pid):
+                return False
+            try:
+                lock.unlink()
+            except OSError:
+                return False
+            continue
+        os.write(fd, str(os.getpid()).encode("ascii"))
+        os.close(fd)
+        return True
+    return False
+
+
+def _port_in_use(host: str = "127.0.0.1", port: int = 8000) -> bool:
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.5)
+        return sock.connect_ex((host, port)) == 0
+
+
+
+def _acquire_engine_lock(name: str = "Local\\AdaptiveGoldTraderEngine") -> bool:
+    """Return False when another engine process already holds the lock.
+
+    Two servers trading the same account fight over the same stop orders
+    (each modifies/re-arms the other's tickets), so only one may run.
+    """
+    global _ENGINE_MUTEX
+    if os.name != "nt":
+        return True
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.CreateMutexW(None, False, name)
+    if not handle:
+        return True  # cannot create a mutex -> do not block startup
+    if kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+        kernel32.CloseHandle(handle)
+        return False
+    _ENGINE_MUTEX = handle
+    return True
+
 
 
 def configure_logging(level: str = "INFO") -> None:
@@ -106,6 +193,18 @@ def create_app(database_url: str | None = None) -> FastAPI:
 
 def main() -> None:
     """Run the application with uvicorn."""
+    log = logging.getLogger("adaptive_gold_trader")
+    if not _acquire_startup_lock():
+        log.error(
+            "another Adaptive Gold Trader engine is starting/running; exiting"
+        )
+        return
+    if _port_in_use():
+        log.error("port 8000 is already in use; exiting")
+        return
+    if not _acquire_engine_lock():
+        log.error("another Adaptive Gold Trader engine is already running; exiting")
+        return
     import uvicorn
 
     uvicorn.run(create_app(), host="0.0.0.0", port=8000)

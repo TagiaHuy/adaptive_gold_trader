@@ -105,6 +105,7 @@ class MT5Adapter(BaseBroker):
         self._deviation = int(os.getenv("EXECUTION_DEVIATION_POINTS", "10"))
         self._connected = False
         self._last_error = ""
+        self.last_order_error: tuple[int | None, str] | None = None
 
     # ------------------------------------------------------------------
     # Connection
@@ -519,12 +520,14 @@ class MT5Adapter(BaseBroker):
             request["volume"] = float(volume)
         try:
             result = mt5.order_send(request)
-        except Exception:
+        except Exception as exc:
+            self.last_order_error = (None, "exception: %s" % exc)
             return False
-        return (
-            result is not None
-            and result.retcode == _mt5_const("TRADE_RETCODE_DONE")
-        )
+        if result is None:
+            self.last_order_error = (None, "no result")
+            return False
+        self.last_order_error = (int(result.retcode), str(result.comment))
+        return result.retcode == _mt5_const("TRADE_RETCODE_DONE")
 
     def cancel_order(self, ticket: str | int) -> bool:
         """Cancel a pending order by ticket."""

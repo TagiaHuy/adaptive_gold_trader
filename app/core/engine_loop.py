@@ -1131,6 +1131,23 @@ class TradingLoop:
                 self._state.add_log(
                     "warning", "XAU stop placement failed: %s" % reasons
                 )
+            elif status.get("reprice_errors"):
+                stamp = time.time()
+                if stamp - getattr(self, "_last_reprice_warn", 0.0) > 30.0:
+                    self._last_reprice_warn = stamp
+                    details = "; ".join(
+                        "%s %s %.2f (%s)"
+                        % (
+                            e.get("side"),
+                            e.get("ticket"),
+                            float(e.get("target") or 0.0),
+                            e.get("reason") or e.get("retcode"),
+                        )
+                        for e in status["reprice_errors"]
+                    )
+                    self._state.add_log(
+                        "warning", "XAU stop re-price failed: %s" % details
+                    )
         except Exception as exc:
             _LOG.warning("xau trend bot error: %s", exc)
             self._state.add_log("error", f"XAU trend bot error: {exc}")
