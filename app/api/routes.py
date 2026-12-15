@@ -122,6 +122,11 @@ def build_app(
     def get_settings(_: None = Depends(require_read)) -> dict[str, Any]:
         return state.trading_settings()
 
+    @app.get("/api/xau-trend")
+    def get_xau_trend(_: None = Depends(require_read)) -> dict[str, Any]:
+        """Runtime status of the dedicated XAUUSD trend bot."""
+        return dict(state.xau_trend)
+
     @app.post("/api/settings")
     def set_settings(
         body: dict[str, Any], _: None = Depends(require_control)
@@ -130,6 +135,7 @@ def build_app(
             symbol=body.get("symbol"),
             symbols=body.get("symbols"),
             bots=body.get("bots"),
+            xau_trend=body.get("xau_trend"),
             risk_params=body.get("risk_params"),
             account_login=body.get("account_login"),
             account_password=body.get("account_password"),

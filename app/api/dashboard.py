@@ -185,6 +185,7 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
   <section class="card" data-card="account"><div class="card-head"><h2>Account</h2></div><div class="card-body" id="account">&ndash;</div></section>
   <section class="card" data-card="market"><div class="card-head"><h2>Market</h2></div><div class="card-body" id="market">&ndash;</div></section>
   <section class="card wide" data-card="markets"><div class="card-head"><h2>Markets (multi-symbol)</h2></div><div class="card-body"><table><thead><tr><th>Symbol</th><th>Bid</th><th>Ask</th><th>Spread</th><th>Session</th></tr></thead><tbody id="marketsBody"></tbody></table></div></section>
+  <section class="card wide" data-card="xautrend"><div class="card-head"><h2>XAUUSD Trend Bot &mdash; Buy Stop / Sell Stop + trailing SL</h2></div><div class="card-body" id="xauBody">&ndash;</div></section>
   <section class="card" data-card="strategy"><div class="card-head"><h2>Strategy</h2></div><div class="card-body" id="strategy">&ndash;</div></section>
   <section class="card wide" data-card="bots"><div class="card-head"><h2>Trading Bots &mdash; live reasoning</h2></div><div class="card-body" id="botsBody"></div></section>
   <section class="card wide" data-card="weights"><div class="card-head"><h2>Strategy Optimization</h2></div><div class="card-body"><table><thead><tr><th>Bot</th><th>Strategy</th><th>Trades</th><th>Win %</th><th>Profit Factor</th><th>Expectancy</th><th>Weight</th></tr></thead><tbody id="weightsBody"></tbody></table></div></section>
@@ -286,6 +287,20 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
         <label class="row"><span>Skip uncertain</span><input id="botSellSkipUncertain" type="checkbox"/></label>
         <label class="row"><span>Counter&rarr;trend fallback</span><input id="botSellCounterFallback" type="checkbox"/></label>
       </div>
+      <div class="settings-sep">XAUUSD trend bot</div>
+      <div class="bot-block">
+        <label class="row"><span>Enabled</span><input id="xauEnabled" type="checkbox"/></label>
+        <label class="row"><span>Symbol</span><input id="xauSymbol" type="text" placeholder="XAUUSD"/></label>
+        <label class="row"><span>Trend timeframe</span><select id="xauTrendTf"><option>M5</option><option>M15</option><option>M30</option><option>H1</option><option>H4</option></select></label>
+        <label class="row"><span>Volume (lots)</span><input id="xauVolume" type="number" min="0.01" step="0.01"/></label>
+        <label class="row"><span>Entry buffer (ATR)</span><input id="xauBuffer" type="number" min="0.05" step="0.05"/></label>
+        <label class="row"><span>Counter-trend extra (ATR)</span><input id="xauCounterExtra" type="number" min="0" step="0.05"/></label>
+        <label class="row"><span>Stop (ATR)</span><input id="xauStop" type="number" min="0.2" step="0.1"/></label>
+        <label class="row"><span>Trail start (ATR)</span><input id="xauTrailStart" type="number" min="0.1" step="0.1"/></label>
+        <label class="row"><span>Trail distance (ATR)</span><input id="xauTrailDist" type="number" min="0.05" step="0.05"/></label>
+        <label class="row"><span>Max spread (ATR)</span><input id="xauSpread" type="number" min="0.05" step="0.05"/></label>
+        <label class="row"><span>Cancel opposite on fill</span><input id="xauCancelOpposite" type="checkbox"/></label>
+      </div>
       <div class="settings-sep">Risk management</div>
       <div class="bot-block">
         <label class="row"><span>Risk per trade (%)</span><input id="riskPerTrade" type="number" min="0.01" step="0.05"/></label>
@@ -365,6 +380,18 @@ function renderAccount(a){
     ['Free margin',n2(a.free_margin)],['Used margin',n2(a.margin)],
     ['Currency',esc(a.currency)],['Server',esc(a.server)],
   ]);
+}
+function renderXau(x){
+  if(!x||x.enabled===false){byId('xauBody').innerHTML='<span class="muted">disabled</span>';return;}
+  const trend=(x.trend||'none').toUpperCase();
+  const trendPill=trend==='UP'?pill('UP','green'):trend==='DOWN'?pill('DOWN','red'):pill('NONE','amber');
+  const pend=(x.pending||[]).map(p=>pill((p.side==='buy'?'Buy Stop ':'Sell Stop ')+n2(p.price),p.side==='buy'?'green':'red')).join(' ')||'<span class="muted">none</span>';
+  const pos=x.position
+    ? kv([['Ticket',esc(x.position.ticket)],['Side',x.position.side==='buy'?pill('BUY','green'):pill('SELL','red')],['Entry',n2(x.position.entry)],['SL',n2(x.position.sl)],['Open P/L',n2(x.position.profit)],['Trail locked',x.trail_locked?pill('ON','green'):pill('OFF','amber')]])
+    : '<span class="muted">flat — waiting for a stop trigger</span>';
+  byId('xauBody').innerHTML=kv([['Trend',trendPill],['ATR',n4(x.atr)],['Action',esc(x.action)],['Symbol',esc(x.symbol)],['Updated',esc((x.updated||'').slice(11,19))]])
+    +'<div style="margin-top:8px;font-size:11px;color:var(--muted)">PENDING STOP ORDERS</div><div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px">'+pend+'</div>'
+    +'<div style="margin-top:10px">'+pos+'</div>';
 }
 function renderMarkets(mk){
   const rows=Object.keys(mk||{}).map(sym=>{const m=mk[sym]||{};
@@ -664,6 +691,18 @@ function loadTradingSettings(){
     byId('riskCommission').value=(rp.commission_per_lot!=null?rp.commission_per_lot:7.0);
     byId('riskLowMult').value=(rp.low_vol_mult!=null?rp.low_vol_mult:0.75);
     byId('riskHighMult').value=(rp.high_vol_mult!=null?rp.high_vol_mult:1.35);
+    const x=s.xau_trend_settings||{};
+    byId('xauEnabled').checked=!!x.enabled;
+    byId('xauSymbol').value=x.symbol||'XAUUSD';
+    byId('xauTrendTf').value=x.trend_timeframe||'M15';
+    byId('xauVolume').value=(x.volume!=null?x.volume:0.01);
+    byId('xauBuffer').value=(x.entry_buffer_atr!=null?x.entry_buffer_atr:0.30);
+    byId('xauCounterExtra').value=(x.counter_extra_atr!=null?x.counter_extra_atr:0.20);
+    byId('xauStop').value=(x.stop_atr!=null?x.stop_atr:1.20);
+    byId('xauTrailStart').value=(x.trail_start_atr!=null?x.trail_start_atr:0.60);
+    byId('xauTrailDist').value=(x.trail_distance_atr!=null?x.trail_distance_atr:0.35);
+    byId('xauSpread').value=(x.max_spread_atr!=null?x.max_spread_atr:0.25);
+    byId('xauCancelOpposite').checked=x.cancel_opposite_on_fill!==false;
   }).catch(()=>{});
 }
 async function saveTradingSettings(){
@@ -698,6 +737,19 @@ async function saveTradingSettings(){
       skip_uncertain_regime:byId('bot'+k+'SkipUncertain').checked,
       counter_fallback_adaptive:byId('bot'+k+'CounterFallback').checked,
     }])),
+    xau_trend:{
+      enabled:byId('xauEnabled').checked,
+      symbol:byId('xauSymbol').value||'XAUUSD',
+      trend_timeframe:byId('xauTrendTf').value,
+      volume:Number(byId('xauVolume').value)||0.01,
+      entry_buffer_atr:Number(byId('xauBuffer').value)||0.30,
+      counter_extra_atr:Number(byId('xauCounterExtra').value)||0,
+      stop_atr:Number(byId('xauStop').value)||1.20,
+      trail_start_atr:Number(byId('xauTrailStart').value)||0.60,
+      trail_distance_atr:Number(byId('xauTrailDist').value)||0.35,
+      max_spread_atr:Number(byId('xauSpread').value)||0.25,
+      cancel_opposite_on_fill:byId('xauCancelOpposite').checked,
+    },
     account_login:byId('accountLogin').value?Number(byId('accountLogin').value):undefined,
     account_password:byId('accountPassword').value||undefined,
     account_server:byId('accountServer').value||undefined,
@@ -724,13 +776,13 @@ async function refresh(){
   try{
     const [s,a,m,st,rk,mo,rc,po,hi,bs]=await Promise.all(
       ['/api/status','/api/account','/api/market','/api/strategy','/api/risk','/api/monitoring','/api/reconciliation','/api/positions','/api/trade-history','/api/bots'].map(get));
-    const [pl,eq,tf,ex,lg,wts,mch,pnd,mkts]=await Promise.all(
-      ['/api/planning','/api/equity','/api/timeframe-context','/api/execution-history','/api/logs','/api/strategy-weights','/api/mechanisms','/api/pending-orders','/api/markets'].map(get));
+    const [pl,eq,tf,ex,lg,wts,mch,pnd,mkts,xa]=await Promise.all(
+      ['/api/planning','/api/equity','/api/timeframe-context','/api/execution-history','/api/logs','/api/strategy-weights','/api/mechanisms','/api/pending-orders','/api/markets','/api/xau-trend'].map(get));
     renderStatus(s);renderAccount(a);renderMarket(m);renderStrategy(st);renderRisk(rk);
     renderMonitoring(mo);renderRecon(rc);renderPositions(po);renderHistory(hi);renderPlanning(pl);renderBots(bs);
     byId('equityChart').innerHTML=chart(eq.series.map(p=>p.equity),'#2fd68f');
     byId('ddChart').innerHTML=chart(eq.drawdown.map(p=>p.drawdown),'#ff6b6b');
-    renderTimeframes(tf);renderExec(ex);renderLogs(lg);renderWeights(wts);renderMechanisms(mch);renderPending(pnd);renderMarkets(mkts);
+    renderTimeframes(tf);renderExec(ex);renderLogs(lg);renderWeights(wts);renderMechanisms(mch);renderPending(pnd);renderMarkets(mkts);renderXau(xa);
     setConn('ok','live · '+new Date().toLocaleTimeString());
     byId('updated').textContent='updated '+new Date().toLocaleTimeString();
   }catch(e){setConn('err','error '+e.message);}

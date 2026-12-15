@@ -35,6 +35,23 @@ class EngineState:
     strategy: dict[str, Any] = field(default_factory=dict)
     risk: dict[str, Any] = field(default_factory=dict)
     planning: dict[str, Any] = field(default_factory=dict)
+    xau_trend_settings: dict[str, Any] = field(
+        default_factory=lambda: {
+            "enabled": False,
+            "symbol": "XAUUSD",
+            "trend_timeframe": "M15",
+            "volume": 0.01,
+            "entry_buffer_atr": 0.30,
+            "counter_extra_atr": 0.20,
+            "stop_atr": 1.20,
+            "trail_start_atr": 0.60,
+            "trail_distance_atr": 0.35,
+            "min_trail_step_atr": 0.05,
+            "max_spread_atr": 0.25,
+            "cancel_opposite_on_fill": True,
+        }
+    )
+    xau_trend: dict[str, Any] = field(default_factory=dict)
     bots: dict[str, dict[str, Any]] = field(
         default_factory=lambda: {
             "buy": {
@@ -191,6 +208,7 @@ class EngineState:
             "symbol": self.symbol,
             "symbols": list(self.symbols),
             "bots": {k: dict(v) for k, v in self.bots.items()},
+            "xau_trend_settings": dict(self.xau_trend_settings),
             "risk_params": dict(self.risk_params),
             "account_login": self.account_login,
             "account_server": self.account_server,
@@ -243,6 +261,12 @@ class EngineState:
             for key, value in data["bots"].items():
                 if isinstance(value, dict) and str(key) in self.bots:
                     self.bots[str(key)].update(value)
+        if isinstance(data.get("xau_trend_settings"), dict):
+            merged = dict(self.xau_trend_settings)
+            for key in merged:
+                if key in data["xau_trend_settings"]:
+                    merged[key] = data["xau_trend_settings"][key]
+            self.xau_trend_settings = merged
         if isinstance(data.get("risk_params"), dict):
             for key, value in data["risk_params"].items():
                 if key in self.risk_params and isinstance(value, (int, float)):
@@ -265,6 +289,7 @@ class EngineState:
             "symbol": self.symbol,
             "symbols": list(self.symbols),
             "bots": {k: dict(v) for k, v in self.bots.items()},
+            "xau_trend_settings": dict(self.xau_trend_settings),
             "risk_params": dict(self.risk_params),
             "account_login": self.account_login,
             "account_password": self.account_password,
@@ -285,6 +310,7 @@ class EngineState:
         symbol: str | None = None,
         symbols: list[str] | None = None,
         bots: dict[str, dict[str, Any]] | None = None,
+        xau_trend: dict[str, Any] | None = None,
         risk_params: dict[str, Any] | None = None,
         account_login: int | None = None,
         account_password: str | None = None,
@@ -364,6 +390,26 @@ class EngineState:
                     entry["skip_uncertain_regime"] = bool(value["skip_uncertain_regime"])
                 if "counter_fallback_adaptive" in value:
                     entry["counter_fallback_adaptive"] = bool(value["counter_fallback_adaptive"])
+        if xau_trend is not None and isinstance(xau_trend, dict):
+            merged = dict(self.xau_trend_settings)
+            for key, current in list(merged.items()):
+                if key not in xau_trend:
+                    continue
+                value = xau_trend[key]
+                try:
+                    if isinstance(current, bool):
+                        merged[key] = bool(value)
+                    elif isinstance(current, (int, float)):
+                        merged[key] = max(0.0, float(value))
+                    elif isinstance(current, str):
+                        text = str(value).strip()
+                        if text:
+                            merged[key] = (
+                                text.upper() if key == "trend_timeframe" else text
+                            )
+                except (TypeError, ValueError):
+                    continue
+            self.xau_trend_settings = merged
         if risk_params is not None:
             for key, value in risk_params.items():
                 if key in self.risk_params and isinstance(value, (int, float)):

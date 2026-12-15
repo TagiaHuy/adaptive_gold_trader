@@ -1,0 +1,396 @@
+"""Dedicated XAUUSD trend bot - stop-order straddle with SL-only exits.
+
+Operating model
+---------------
+* Continuously keeps a **Buy Stop** above the market and a **Sell Stop** below it.
+  Both carry a stop-loss only (no take-profit): exits happen through the SL.
+* Entry distance, stop distance and trailing are all expressed in ATR multiples,
+  and the side aligned with the higher-timeframe trend is placed slightly closer
+  while the counter-trend side is pushed further out.
+* When a stop order fills, the opposite pending order is cancelled and the trade
+  is managed **SL-only**: while the trade is in profit the SL trails behind price
+  (ratchet only, never loosens); while it is in loss the SL is left untouched.
+* As soon as the position disappears (SL hit / manual close) the bot cancels any
+  leftovers and immediately places a fresh Buy Stop / Sell Stop pair.
+
+The class is broker-agnostic: it receives the broker adapter, an ``OrderBuilder``,
+live ticks/positions/pending orders and candles, and returns a status dict for
+the dashboard. This keeps it fully unit-testable with fakes.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, fields
+from datetime import UTC, datetime
+from typing import Any
+
+from app.analysis.trend_analyzer import TrendAnalyzer, TrendDirection
+from app.core.models import Candle, TradeDirection
+
+COMMENT_TAG = "xau_trend"
+
+
+@dataclass
+class XauTrendSettings:
+    """Tunables for the XAUUSD trend bot (all distances in ATR multiples)."""
+
+    enabled: bool = False
+    symbol: str = "XAUUSD"
+    trend_timeframe: str = "M15"
+    volume: float = 0.01
+    entry_buffer_atr: float = 0.30
+    counter_extra_atr: float = 0.20
+    stop_atr: float = 1.20
+    trail_start_atr: float = 0.60
+    trail_distance_atr: float = 0.35
+    min_trail_step_atr: float = 0.05
+    max_spread_atr: float = 0.25
+    cancel_opposite_on_fill: bool = True
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any] | None) -> "XauTrendSettings":
+        settings = cls()
+        if not isinstance(raw, dict):
+            return settings
+        for item in fields(cls):
+            if item.name not in raw:
+                continue
+            value = raw[item.name]
+            current = getattr(settings, item.name)
+            try:
+                if isinstance(current, bool):
+                    setattr(settings, item.name, bool(value))
+                elif isinstance(current, int) and not isinstance(current, bool):
+                    setattr(settings, item.name, int(value))
+                elif isinstance(current, float):
+                    setattr(settings, item.name, float(value))
+                else:
+                    setattr(settings, item.name, str(value))
+            except (TypeError, ValueError):
+                continue
+        return settings
+
+
+def _clamp(value: float, low: float, high: float) -> float:
+    return max(low, min(high, float(value)))
+
+
+class XauTrendBot:
+    """Buy-Stop / Sell-Stop trend straddle with SL-only trailing exits."""
+
+    def __init__(self, settings: XauTrendSettings | None = None) -> None:
+        self.settings = settings or XauTrendSettings()
+        self._trend_analyzer = TrendAnalyzer()
+        self._had_position = False
+        self._status: dict[str, Any] = {
+            "enabled": False,
+            "symbol": self.settings.symbol,
+            "trend": "none",
+            "action": "idle",
+            "updated": None,
+        }
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+    @staticmethod
+    def is_ours(item: dict[str, Any]) -> bool:
+        """True when a position/order belongs to this bot (comment tag)."""
+        return str(item.get("comment", "") or "").lower().startswith(COMMENT_TAG)
+
+    @staticmethod
+    def _atr(candles: list[Candle], period: int = 14) -> float:
+        if len(candles) < 2:
+            return 0.0
+        window = candles[-(period + 1) :]
+        ranges: list[float] = []
+        for prev, cur in zip(window, window[1:]):
+            ranges.append(
+                max(
+                    float(cur.high) - float(cur.low),
+                    abs(float(cur.high) - float(prev.close)),
+                    abs(float(cur.low) - float(prev.close)),
+                )
+            )
+        return (sum(ranges) / len(ranges)) if ranges else 0.0
+
+    def _trend_read(self, candles: list[Candle], atr: float) -> tuple[str, float]:
+        """Return (trend name, strength 0..1) from EMA alignment + structure."""
+        if not candles or len(candles) < 25:
+            return "none", 0.0
+        try:
+            trend = self._trend_analyzer.detect_trend(candles)
+        except Exception:
+            trend = TrendDirection.NONE
+        name = "up" if trend == TrendDirection.UP else (
+            "down" if trend == TrendDirection.DOWN else "none"
+        )
+        strength = 0.0
+        if name != "none" and atr > 0:
+            closes = [c.close for c in candles[-25:]]
+            fast = sum(closes[-10:]) / 10.0
+            slow = sum(closes) / len(closes)
+            strength = _clamp(abs(fast - slow) / (atr * 1.5), 0.0, 1.0)
+        return name, round(strength, 4)
+
+    @staticmethod
+    def _round(price: float, spec: Any) -> float:
+        digits = int(getattr(spec, "digits", 2) or 2)
+        return round(float(price), digits)
+
+    def _volume(self, spec: Any) -> float:
+        step = float(getattr(spec, "volume_step", 0.01) or 0.01)
+        minimum = float(getattr(spec, "volume_min", step) or step)
+        maximum = float(getattr(spec, "volume_max", 100.0) or 100.0)
+        wanted = max(minimum, float(self.settings.volume or minimum))
+        steps = max(1, round(wanted / step))
+        volume = steps * step
+        return round(_clamp(volume, minimum, maximum), 8)
+
+    def status(self) -> dict[str, Any]:
+        return dict(self._status)
+
+    # ------------------------------------------------------------------
+    # Main step (called once per engine tick)
+    # ------------------------------------------------------------------
+    def step(
+        self,
+        *,
+        tick: Any,
+        spec: Any,
+        candles: list[Candle],
+        positions: list[dict[str, Any]],
+        pending: list[dict[str, Any]],
+        broker: Any,
+        builder: Any,
+        settings: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Advance the bot by one tick and return its status snapshot."""
+        self.settings = (
+            XauTrendSettings.from_dict(settings) if settings is not None else self.settings
+        )
+        cfg = self.settings
+        now_iso = datetime.now(UTC).isoformat()
+        if not cfg.enabled:
+            self._status = {
+                "enabled": False,
+                "symbol": cfg.symbol,
+                "trend": "none",
+                "action": "disabled",
+                "updated": now_iso,
+            }
+            return dict(self._status)
+
+        bid = float(tick.bid)
+        ask = float(tick.ask)
+        atr = self._atr(candles)
+        if atr <= 0:
+            atr = max(ask - bid, 0.0) or 0.01
+        trend, strength = self._trend_read(candles, atr)
+
+        ours_pos = [p for p in positions if self.is_ours(p)]
+        ours_pending = [o for o in pending if self.is_ours(o)]
+
+        # 1) Manage the open trade: SL-only, trail in profit, never move in loss.
+        if ours_pos:
+            self._had_position = True
+            pos = ours_pos[0]
+            ticket = int(pos.get("ticket", 0) or 0)
+            ptype = int(pos.get("type", 0) or 0)
+            entry = float(pos.get("price_open", 0.0) or 0.0)
+            sl = float(pos.get("sl", 0.0) or 0.0)
+            # Ignore the pending order that produced this position (may still be
+            # listed for a tick) before cancelling the rest (OCO).
+            ours_pending = [
+                o for o in ours_pending
+                if str(o.get("ticket", "")) != str(pos.get("ticket", ""))
+            ]
+            if cfg.cancel_opposite_on_fill:
+                for order in ours_pending:
+                    broker.cancel_order(order.get("ticket"))
+                ours_pending = []
+            action = "holding"
+            trail_locked = False
+            point = max(float(getattr(spec, "point", 0.01) or 0.01), 1e-9)
+            if ptype == 0:
+                profit = bid - entry
+                if profit >= cfg.trail_start_atr * atr and sl > 0:
+                    candidate = self._round(bid - cfg.trail_distance_atr * atr, spec)
+                    min_step = max(point, cfg.min_trail_step_atr * atr)
+                    if candidate > sl + min_step and candidate < bid:
+                        if broker.modify_position(ticket, candidate, 0.0):
+                            sl = candidate
+                            trail_locked = True
+                            action = "trail_profit"
+                        else:
+                            action = "trail_failed"
+                elif profit < 0:
+                    action = "hold_loss"
+                else:
+                    action = "waiting_for_trail"
+            else:
+                profit = entry - ask
+                if profit >= cfg.trail_start_atr * atr and sl > 0:
+                    candidate = self._round(ask + cfg.trail_distance_atr * atr, spec)
+                    min_step = max(point, cfg.min_trail_step_atr * atr)
+                    if candidate < sl - min_step and candidate > ask:
+                        if broker.modify_position(ticket, candidate, 0.0):
+                            sl = candidate
+                            trail_locked = True
+                            action = "trail_profit"
+                        else:
+                            action = "trail_failed"
+                elif profit < 0:
+                    action = "hold_loss"
+                else:
+                    action = "waiting_for_trail"
+            return self._snapshot(
+                cfg, trend, strength, atr, action,
+                ours_pos=ours_pos, ours_pending=ours_pending,
+                trail_locked=trail_locked, profit=profit,
+            )
+
+        # 2) Position closed (SL hit / manual): re-arm immediately.
+        if self._had_position:
+            for order in ours_pending:
+                broker.cancel_order(order.get("ticket"))
+            self._had_position = False
+            ours_pending = []
+            action = "rearmed"
+        elif ours_pending:
+            return self._snapshot(
+                cfg, trend, strength, atr, "pending",
+                ours_pos=[], ours_pending=ours_pending, trail_locked=False,
+            )
+        else:
+            action = "placing"
+
+        # 3) Spread guard, then place a fresh Buy Stop / Sell Stop pair.
+        spread = ask - bid
+        if spread > cfg.max_spread_atr * atr:
+            return self._snapshot(
+                cfg, trend, strength, atr, "spread_too_wide",
+                ours_pos=[], ours_pending=[], trail_locked=False,
+            )
+        return self._place_pair(
+            cfg, trend, strength, atr, tick, spec, builder, broker, action
+        )
+
+    # ------------------------------------------------------------------
+    # Entry placement and status
+    # ------------------------------------------------------------------
+    def _place_pair(
+        self,
+        cfg: XauTrendSettings,
+        trend: str,
+        strength: float,
+        atr: float,
+        tick: Any,
+        spec: Any,
+        builder: Any,
+        broker: Any,
+        action: str,
+    ) -> dict[str, Any]:
+        bid = float(tick.bid)
+        ask = float(tick.ask)
+        buffer = cfg.entry_buffer_atr * atr
+        extra = cfg.counter_extra_atr * atr
+        buy_price = self._round(ask + buffer + (extra if trend == "down" else 0.0), spec)
+        sell_price = self._round(bid - buffer - (extra if trend == "up" else 0.0), spec)
+        stop_dist = cfg.stop_atr * atr
+        volume = self._volume(spec)
+        entries: list[dict[str, Any]] = []
+        for direction, price, stop in (
+            (TradeDirection.BUY, buy_price, buy_price - stop_dist),
+            (TradeDirection.SELL, sell_price, sell_price + stop_dist),
+        ):
+            try:
+                order = builder.build(
+                    direction=direction,
+                    volume=volume,
+                    spec=spec,
+                    price=price,
+                    stop_loss=self._round(stop, spec),
+                    take_profit=None,
+                    strategy="xau_trend",
+                    comment=COMMENT_TAG,
+                )
+                result = broker.place_stop_order(order, price)
+                entries.append(
+                    {
+                        "direction": str(direction),
+                        "price": price,
+                        "stop_loss": self._round(stop, spec),
+                        "ticket": getattr(result, "broker_ticket", None),
+                        "status": str(getattr(result, "status", "")),
+                        "reason": getattr(result, "reason", None),
+                    }
+                )
+            except Exception as exc:  # keep the other side alive
+                entries.append(
+                    {"direction": str(direction), "price": price, "error": str(exc)}
+                )
+        ok = any(item.get("ticket") for item in entries)
+        return self._snapshot(
+            cfg, trend, strength, atr,
+            "entries_placed" if ok else "place_failed",
+            ours_pos=[], ours_pending=[], trail_locked=False, entries=entries,
+        )
+
+    def _snapshot(
+        self,
+        cfg: XauTrendSettings,
+        trend: str,
+        strength: float,
+        atr: float,
+        action: str,
+        *,
+        ours_pos: list[dict[str, Any]],
+        ours_pending: list[dict[str, Any]],
+        trail_locked: bool,
+        profit: float | None = None,
+        entries: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        position = None
+        if ours_pos:
+            pos = ours_pos[0]
+            ptype = int(pos.get("type", 0) or 0)
+            position = {
+                "ticket": str(pos.get("ticket", "")),
+                "side": "buy" if ptype == 0 else "sell",
+                "entry": float(pos.get("price_open", 0.0) or 0.0),
+                "sl": float(pos.get("sl", 0.0) or 0.0),
+                "profit": round(float(profit or 0.0), 5),
+            }
+        pending_list: list[dict[str, Any]] = []
+        for order in ours_pending:
+            try:
+                otype = int(order.get("type", -1))
+            except (TypeError, ValueError):
+                otype = -1
+            pending_list.append(
+                {
+                    "ticket": str(order.get("ticket", "")),
+                    "side": "buy" if otype >= 0 and otype % 2 == 0 else "sell",
+                    "price": float(
+                        order.get("price_open", order.get("price", 0.0)) or 0.0
+                    ),
+                }
+            )
+        status: dict[str, Any] = {
+            "enabled": True,
+            "symbol": cfg.symbol,
+            "trend": trend,
+            "trend_strength": strength,
+            "atr": round(atr, 5),
+            "action": action,
+            "position": position,
+            "pending": pending_list,
+            "trail_locked": bool(trail_locked),
+            "updated": datetime.now(UTC).isoformat(),
+        }
+        if entries is not None:
+            status["entries"] = entries
+        self._status = status
+        return dict(status)
+

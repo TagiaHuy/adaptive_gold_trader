@@ -88,6 +88,21 @@ All notable changes to the Adaptive Gold Trader are documented here.
   forecast).
 
 ### Added
+- **Dedicated XAUUSD trend bot (Buy Stop / Sell Stop straddle, SL-only exits)**:
+  new `app/core/xau_trend_bot.py` with a Settings section and a dashboard card.
+  It continuously keeps a **Buy Stop** above the market and a **Sell Stop**
+  below it, both carrying a **stop-loss only (no take-profit)**; the
+  trend-aligned side is placed closer and the counter-trend side further out
+  (ATR-based buffers). When one side fills, the opposite pending order is
+  cancelled (OCO) and the trade is managed **SL-only**: once in profit the stop
+  trails behind price (ratchet only, never loosened), while a losing trade keeps
+  its original stop. As soon as the position closes (SL hit) the bot immediately
+  re-arms a fresh Buy Stop / Sell Stop pair. Tunables (symbol, trend timeframe,
+  volume, entry buffer, counter-trend extra, stop, trail start/distance, spread
+  guard, OCO toggle) live in `xau_trend` settings; live state is exposed at
+  `GET /api/xau-trend`. Orders are tagged `xau_trend`, excluded from the generic
+  confidence exits/position manager and from the direction bots' order limits.
+  Adds `MT5Adapter.place_stop_order()` (BUY_STOP / SELL_STOP, TP = 0).
 - **Per-bot trading style (intraday / swing — no scalping)**: each direction bot
   now has a `trading_style` profile selected in Settings. **Intraday** analyses
   M5/M15/H1 with a shallower ATR pullback (0.30) and a tighter spread filter

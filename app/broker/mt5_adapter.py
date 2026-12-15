@@ -387,6 +387,57 @@ class MT5Adapter(BaseBroker):
             broker_ticket=str(result.order) if result.order else None,
         )
 
+    def place_stop_order(
+        self, order: OrderRequest, stop_price: float
+    ) -> ExecutionResult:
+        """Place a pending BUY STOP / SELL STOP order at the given trigger price.
+
+        Used by the XAUUSD trend bot: the order carries a stop-loss only (no TP),
+        so the trade exits exclusively through the trailing stop.
+        """
+        mt5 = _mt5()
+        if not self._connected:
+            return ExecutionResult(
+                order.internal_id, OrderStatus.REJECTED, 0.0, 0.0, "not_connected"
+            )
+
+        if order.direction == TradeDirection.BUY:
+            order_type = _mt5_const("ORDER_TYPE_BUY_STOP")
+        else:
+            order_type = _mt5_const("ORDER_TYPE_SELL_STOP")
+
+        request = {
+            "action": _mt5_const("TRADE_ACTION_PENDING"),
+            "symbol": order.symbol,
+            "volume": order.volume,
+            "type": order_type,
+            "price": stop_price,
+            "sl": order.stop_loss or 0.0,
+            "tp": 0.0,
+            "deviation": self._deviation,
+            "type_filling": _mt5_const("ORDER_FILLING_RETURN"),
+            "type_time": _mt5_const("ORDER_TIME_GTC"),
+            "magic": self._magic,
+            "comment": order.comment or "adaptive_gold_trader",
+        }
+        result = mt5.order_send(request)
+        if result is None:
+            return ExecutionResult(
+                order.internal_id, OrderStatus.REJECTED, 0.0, 0.0, "no_result"
+            )
+        status = self._retcode_to_status(result.retcode)
+        # A resting pending order is reported as DONE by MT5; surface it as OPEN.
+        if status == OrderStatus.FILLED:
+            status = OrderStatus.OPEN
+        return ExecutionResult(
+            internal_id=order.internal_id,
+            status=status,
+            filled_volume=float(result.volume),
+            avg_price=float(result.price),
+            reason=getattr(result, "comment", None) or None,
+            broker_ticket=str(result.order) if result.order else None,
+        )
+
     @staticmethod
     def _retcode_to_status(retcode: int) -> OrderStatus:
         mt5 = _mt5()

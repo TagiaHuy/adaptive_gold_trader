@@ -26,6 +26,11 @@ from app.adaptive.strategy_selector import StrategySelector, TradingStyle
 from app.api.state import EngineState
 from app.broker import MT5Adapter
 from app.core.models import Candle, MarketRegime, SymbolSpecification, TradeDirection
+from app.core.xau_trend_bot import (
+    COMMENT_TAG as XAU_TREND_COMMENT,
+    XauTrendBot,
+    XauTrendSettings,
+)
 from app.execution import ExecutionEngine, OrderBuilder
 from app.execution.position_manager import PositionManager
 from app.execution.types import FillingMode, OrderRequest
@@ -161,6 +166,8 @@ class TradingLoop:
         self._data_provider = GoldDataProvider(symbol=self._symbol, timeframe=timeframe)
         self._registry = StrategyRegistry()
         self._selector = StrategySelector()
+        # Dedicated XAUUSD trend bot (stop-order straddle, SL-only trailing).
+        self._xau_trend = XauTrendBot()
         self._risk = RiskManager.default()
         self._builder = OrderBuilder(
             symbol=self._symbol,
@@ -514,6 +521,9 @@ class TradingLoop:
                 "closed" if self._market_is_closed() else "open"
             )
 
+        # Dedicated XAUUSD trend bot (independent of the direction bots above).
+        self._run_xau_trend_bot()
+
     def _evaluate_bots(self, tick: Any) -> None:
         """Evaluate every enabled direction bot on its trading-style timeframes.
 
@@ -595,6 +605,8 @@ class TradingLoop:
             positions = []
         count = 0
         for p in positions:
+            if str(p.get("comment", "") or "").lower().startswith(XAU_TREND_COMMENT):
+                continue  # dedicated bot manages its own tickets
             try:
                 pos_type = int(p.get("type", -1))
             except (TypeError, ValueError):
@@ -606,6 +618,8 @@ class TradingLoop:
         except Exception:
             orders = []
         for o in orders:
+            if str(o.get("comment", "") or "").lower().startswith(XAU_TREND_COMMENT):
+                continue
             try:
                 order_type = int(o.get("type", -1))
             except (TypeError, ValueError):
@@ -1037,6 +1051,73 @@ class TradingLoop:
         except Exception:
             return []
         return _mt5_rates_to_candles(self._symbol, tf, rates)
+
+    def _symbol_candles(
+        self, symbol: str, timeframe: str, count: int = _CANDLE_COUNT
+    ) -> list[Candle]:
+        """Fetch MT5 candles for an arbitrary symbol/timeframe (bot helper)."""
+        mt5 = __import__("MetaTrader5")
+        tf_map = {
+            "M1": mt5.TIMEFRAME_M1, "M5": mt5.TIMEFRAME_M5,
+            "M15": mt5.TIMEFRAME_M15, "M30": mt5.TIMEFRAME_M30,
+            "H1": mt5.TIMEFRAME_H1, "H4": mt5.TIMEFRAME_H4, "D1": mt5.TIMEFRAME_D1,
+        }
+        tf = str(timeframe or "M15").upper()
+        const = tf_map.get(tf, mt5.TIMEFRAME_M15)
+        try:
+            rates = mt5.copy_rates_from_pos(symbol, const, 0, count)
+        except Exception as exc:
+            _LOG.warning("failed to load %s %s candles: %s", symbol, tf, exc)
+            return []
+        return _mt5_rates_to_candles(symbol, tf, rates)
+
+    def _run_xau_trend_bot(self) -> None:
+        """Drive the dedicated XAUUSD trend bot (Buy Stop / Sell Stop straddle)."""
+        settings = dict(getattr(self._state, "xau_trend_settings", {}) or {})
+        symbol = str(settings.get("symbol", "XAUUSD") or "XAUUSD")
+        if not settings.get("enabled", False):
+            self._xau_trend.settings = XauTrendSettings.from_dict(settings)
+            self._state.xau_trend = {
+                "enabled": False,
+                "symbol": symbol,
+                "trend": "none",
+                "action": "disabled",
+                "updated": datetime.now(UTC).isoformat(),
+            }
+            return
+        try:
+            tick = self._broker.get_tick(symbol)
+            spec = self._broker.get_symbol_spec(symbol)
+            if tick is None or spec is None:
+                self._state.xau_trend = {
+                    "enabled": True,
+                    "symbol": symbol,
+                    "trend": "none",
+                    "action": "no_market_data",
+                    "updated": datetime.now(UTC).isoformat(),
+                }
+                return
+            candles = self._symbol_candles(
+                symbol, str(settings.get("trend_timeframe", "M15") or "M15"), 120
+            )
+            positions = self._broker.get_positions(symbol)
+            pending = self._broker.get_pending_orders(symbol)
+            builder = OrderBuilder(
+                symbol=symbol, deviation_points=10, filling_mode=FillingMode.IOC
+            )
+            self._state.xau_trend = self._xau_trend.step(
+                tick=tick,
+                spec=spec,
+                candles=candles,
+                positions=positions,
+                pending=pending,
+                broker=self._broker,
+                builder=builder,
+                settings=settings,
+            )
+        except Exception as exc:
+            _LOG.warning("xau trend bot error: %s", exc)
+            self._state.add_log("error", f"XAU trend bot error: {exc}")
 
     def _calculate_best_entry(
         self,
@@ -1805,6 +1886,8 @@ class TradingLoop:
         spec = self._broker.get_symbol_spec(self._symbol)
         candle_cache: dict[str, list[Candle]] = {}
         for pos in positions:
+            if str(pos.get("comment", "") or "").lower().startswith(XAU_TREND_COMMENT):
+                continue  # SL-only XAU trend bot manages its own trades
             try:
                 self._smart_manage_position(pos, tick, spec, candle_cache)
             except Exception as exc:
@@ -2227,6 +2310,8 @@ class TradingLoop:
             or {}
         )
         for pos in positions:
+            if str(pos.get("comment", "") or "").lower().startswith(XAU_TREND_COMMENT):
+                continue  # SL-only XAU trend bot manages its own trades
             try:
                 self._update_one_position_confidence(pos, tick, tf_ctx)
             except Exception as exc:
