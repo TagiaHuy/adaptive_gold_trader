@@ -1105,7 +1105,7 @@ class TradingLoop:
             builder = OrderBuilder(
                 symbol=symbol, deviation_points=10, filling_mode=FillingMode.IOC
             )
-            self._state.xau_trend = self._xau_trend.step(
+            status = self._xau_trend.step(
                 tick=tick,
                 spec=spec,
                 candles=candles,
@@ -1114,7 +1114,23 @@ class TradingLoop:
                 broker=self._broker,
                 builder=builder,
                 settings=settings,
+                tick_provider=lambda: self._broker.get_tick(symbol),
             )
+            self._state.xau_trend = status
+            if status.get("action") == "trail_failed":
+                self._state.add_log(
+                    "warning",
+                    "XAU trailing SL update failed: %s"
+                    % (status.get("error") or "broker rejected"),
+                )
+            elif status.get("action") == "place_failed":
+                reasons = ", ".join(
+                    str(e.get("reason") or e.get("error") or "rejected")
+                    for e in status.get("entries", [])
+                )
+                self._state.add_log(
+                    "warning", "XAU stop placement failed: %s" % reasons
+                )
         except Exception as exc:
             _LOG.warning("xau trend bot error: %s", exc)
             self._state.add_log("error", f"XAU trend bot error: {exc}")

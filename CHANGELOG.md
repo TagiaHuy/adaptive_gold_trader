@@ -95,12 +95,17 @@ All notable changes to the Adaptive Gold Trader are documented here.
   as price moves** (ATR-based distance, `reprice_step_atr` threshold), so they
   trail the current price. Both orders carry a **stop-loss only (no
   take-profit)**. When one side fills the opposite pending order is cancelled
-  and the trade is managed **SL-only**: in profit the stop trails behind price
-  (ratchet only), in loss it is left untouched. As soon as the position closes
-  (SL hit) the bot immediately re-arms a fresh trailing pair. Tunables (symbol,
-  timeframe, volume, entry distance, stop, trail start/distance, re-price step,
-  spread guard, OCO toggle) live in `xau_trend` settings; live state is exposed
-  at `GET /api/xau-trend`. Orders are tagged `xau_trend` and excluded from the
+  and the trade is managed **SL-only**: the stop trails as soon as the trade is
+  in profit (default trail start 0, lock floor `trail_lock_atr` keeps it beyond
+  entry), ratchets only, and stays untouched in loss while respecting the
+  broker's minimum stop distance. Rejected SL updates are reported
+  (`trail_failed` + diagnostics) and retried. As soon as the position closes
+  (SL hit) the bot immediately re-arms a fresh trailing pair. Placement
+  refreshes the quote right before pricing (guarding against crossed/stale
+  ticks) and logs `place_failed` reasons. Tunables (symbol, timeframe, volume,
+  entry distance, stop, trail start/lock/distance, re-price step, spread guard,
+  OCO toggle) live in `xau_trend` settings; live state is exposed at
+  `GET /api/xau-trend`. Orders are tagged `xau_trend` and excluded from the
   generic confidence exits/position manager and the direction bots' order
   limits. Adds `MT5Adapter.place_stop_order()` (BUY_STOP / SELL_STOP, TP = 0).
 - **Per-bot trading style (intraday / swing — no scalping)**: each direction bot

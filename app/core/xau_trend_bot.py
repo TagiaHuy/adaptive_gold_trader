@@ -41,9 +41,10 @@ class XauTrendSettings:
     symbol: str = "XAUUSD"
     trend_timeframe: str = "M1"
     volume: float = 0.01
-    entry_buffer_atr: float = 0.25
+    entry_buffer_atr: float = 0.50
     stop_atr: float = 1.00
-    trail_start_atr: float = 0.40
+    trail_start_atr: float = 0.0
+    trail_lock_atr: float = 0.05
     trail_distance_atr: float = 0.20
     min_trail_step_atr: float = 0.03
     max_spread_atr: float = 0.35
@@ -87,6 +88,7 @@ class XauTrendBot:
         self._trend_analyzer = TrendAnalyzer()
         self._had_position = False
         self._last_reprice = 0.0
+        self._last_error: str | None = None
         self._status: dict[str, Any] = {
             "enabled": False,
             "symbol": self.settings.symbol,
@@ -178,6 +180,7 @@ class XauTrendBot:
         broker: Any,
         builder: Any,
         settings: dict[str, Any] | None = None,
+        tick_provider: Any = None,
     ) -> dict[str, Any]:
         """Advance the bot by one tick and return its status snapshot."""
         self.settings = (
@@ -198,6 +201,7 @@ class XauTrendBot:
 
         bid = float(tick.bid)
         ask = float(tick.ask)
+        self._last_error = None
         atr = self._atr(candles)
         if atr <= 0:
             atr = max(ask - bid, 0.0) or 0.01
@@ -205,6 +209,14 @@ class XauTrendBot:
 
         ours_pos = [p for p in positions if self.is_ours(p)]
         ours_pending = [o for o in pending if self.is_ours(o)]
+
+        # Crossed / zero quotes would put stop orders inside the market (broker
+        # rejects with "Invalid price"); skip this tick instead of mispricing.
+        if bid <= 0 or ask <= 0 or ask <= bid:
+            return self._snapshot(
+                cfg, "none", 0.0, atr, "bad_quote",
+                ours_pos=ours_pos, ours_pending=ours_pending, trail_locked=False,
+            )
 
         # 1) Manage the open trade: SL-only, trail in profit, never move in loss.
         if ours_pos:
@@ -226,41 +238,55 @@ class XauTrendBot:
                 ours_pending = []
             action = "holding"
             trail_locked = False
+            self._last_error = None
             point = max(float(getattr(spec, "point", 0.01) or 0.01), 1e-9)
-            if ptype == 0:
-                profit = bid - entry
-                if profit >= cfg.trail_start_atr * atr and sl > 0:
-                    candidate = self._round(bid - cfg.trail_distance_atr * atr, spec)
-                    min_step = max(point, cfg.min_trail_step_atr * atr)
-                    if candidate > sl + min_step and candidate < bid:
-                        if broker.modify_position(ticket, candidate, 0.0):
-                            sl = candidate
-                            pos["sl"] = candidate
-                            trail_locked = True
-                            action = "trail_profit"
-                        else:
-                            action = "trail_failed"
-                elif profit < 0:
-                    action = "hold_loss"
-                else:
-                    action = "waiting_for_trail"
+            min_gap = max(point, float(getattr(spec, "stop_level", 0.0) or 0.0) * point)
+            lock_floor_atr = cfg.trail_lock_atr * atr
+            trail_gap = cfg.trail_distance_atr * atr
+            min_step = max(point, cfg.min_trail_step_atr * atr)
+            start = cfg.trail_start_atr * atr
+            profit = (bid - entry) if ptype == 0 else (entry - ask)
+            if profit < 0:
+                action = "hold_loss"
+            elif profit <= 0:
+                action = "waiting_for_trail"
+            elif sl > 0 and profit < start:
+                action = "waiting_for_trail"
             else:
-                profit = entry - ask
-                if profit >= cfg.trail_start_atr * atr and sl > 0:
-                    candidate = self._round(ask + cfg.trail_distance_atr * atr, spec)
-                    min_step = max(point, cfg.min_trail_step_atr * atr)
-                    if candidate < sl - min_step and candidate > ask:
-                        if broker.modify_position(ticket, candidate, 0.0):
-                            sl = candidate
-                            pos["sl"] = candidate
-                            trail_locked = True
-                            action = "trail_profit"
-                        else:
-                            action = "trail_failed"
-                elif profit < 0:
-                    action = "hold_loss"
+                # Trail behind price; once trailing, never below a small locked
+                # profit floor (entry ± lock), and respect the broker's minimum
+                # stop distance from the current price.
+                if ptype == 0:
+                    candidate = max(bid - trail_gap, entry + lock_floor_atr)
+                    candidate = min(candidate, bid - min_gap)
                 else:
-                    action = "waiting_for_trail"
+                    candidate = min(ask + trail_gap, entry - lock_floor_atr)
+                    candidate = max(candidate, ask + min_gap)
+                candidate = self._round(candidate, spec)
+                valid = (
+                    candidate < bid - min_gap * 0.5
+                    if ptype == 0
+                    else candidate > ask + min_gap * 0.5
+                )
+                improves = sl <= 0 or (
+                    candidate > sl + min_step
+                    if ptype == 0
+                    else candidate < sl - min_step
+                )
+                if valid and improves:
+                    if broker.modify_position(ticket, candidate, 0.0):
+                        sl = candidate
+                        pos["sl"] = candidate
+                        trail_locked = True
+                        action = "trail_profit"
+                    else:
+                        action = "trail_failed"
+                        self._last_error = (
+                            "broker rejected SL %.5f (current %.5f, entry %.5f, "
+                            "min_gap %.5f)" % (candidate, sl, entry, min_gap)
+                        )
+                else:
+                    action = "hold_trailing"
             if not cfg.cancel_opposite_on_fill and ours_pending:
                 # Keep the resting side(s) trailing the price as well.
                 self._reprice_orders(cfg, ours_pending, tick, spec, broker, atr)
@@ -305,7 +331,7 @@ class XauTrendBot:
                 ours_pos=[], ours_pending=[], trail_locked=False,
             )
         return self._place_pair(
-            cfg, trend, strength, atr, tick, spec, builder, broker, action
+            cfg, trend, strength, atr, tick, spec, builder, broker, action, tick_provider
         )
 
     # ------------------------------------------------------------------
@@ -322,12 +348,29 @@ class XauTrendBot:
         builder: Any,
         broker: Any,
         action: str,
+        tick_provider: Any = None,
     ) -> dict[str, Any]:
+        # Refresh the quote right before pricing the stops: gold can move enough
+        # in a few milliseconds to put a tight stop inside the market.
+        if callable(tick_provider):
+            try:
+                fresh = tick_provider()
+            except Exception:
+                fresh = None
+            if (
+                fresh is not None
+                and float(getattr(fresh, "ask", 0.0) or 0.0) > 0
+                and float(getattr(fresh, "bid", 0.0) or 0.0) > 0
+                and float(fresh.ask) > float(fresh.bid)
+            ):
+                tick = fresh
         bid = float(tick.bid)
         ask = float(tick.ask)
+        upper = max(bid, ask)
+        lower = min(bid, ask)
         buffer = cfg.entry_buffer_atr * atr
-        buy_price = self._round(ask + buffer, spec)
-        sell_price = self._round(bid - buffer, spec)
+        buy_price = self._round(upper + buffer, spec)
+        sell_price = self._round(lower - buffer, spec)
         stop_dist = cfg.stop_atr * atr
         volume = self._volume(spec)
         entries: list[dict[str, Any]] = []
@@ -411,11 +454,13 @@ class XauTrendBot:
         step = max(point * 2.0, cfg.reprice_step_atr * atr)
         buffer = cfg.entry_buffer_atr * atr
         stop_dist = cfg.stop_atr * atr
+        upper = max(float(tick.bid), float(tick.ask))
+        lower = min(float(tick.bid), float(tick.ask))
         moved = False
         for order in orders:
             is_buy = self._is_buy_order(order)
             target = self._round(
-                (float(tick.ask) + buffer) if is_buy else (float(tick.bid) - buffer),
+                (upper + buffer) if is_buy else (lower - buffer),
                 spec,
             )
             current = float(order.get("price_open", order.get("price", 0.0)) or 0.0)
@@ -491,6 +536,8 @@ class XauTrendBot:
         }
         if entries is not None:
             status["entries"] = entries
+        if self._last_error:
+            status["error"] = self._last_error
         self._status = status
         return dict(status)
 

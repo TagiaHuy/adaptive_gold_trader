@@ -296,7 +296,8 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
         <label class="row"><span>Entry distance (ATR)</span><input id="xauBuffer" type="number" min="0.05" step="0.05"/></label>
         <label class="row"><span>Re-price step (ATR)</span><input id="xauReprice" type="number" min="0.01" step="0.01" title="Move the resting Buy/Sell Stop only when price drifts at least this many ATR from them"/></label>
         <label class="row"><span>Stop (ATR)</span><input id="xauStop" type="number" min="0.2" step="0.1"/></label>
-        <label class="row"><span>Trail start (ATR)</span><input id="xauTrailStart" type="number" min="0.1" step="0.1"/></label>
+        <label class="row"><span>Trail start (ATR)</span><input id="xauTrailStart" type="number" min="0" step="0.05"/></label>
+        <label class="row"><span>Lock profit (ATR)</span><input id="xauTrailLock" type="number" min="0" step="0.01" title="Once trailing, keep the SL at least this many ATR beyond entry (locks profit)"/></label>
         <label class="row"><span>Trail distance (ATR)</span><input id="xauTrailDist" type="number" min="0.05" step="0.05"/></label>
         <label class="row"><span>Max spread (ATR)</span><input id="xauSpread" type="number" min="0.05" step="0.05"/></label>
         <label class="row"><span>Cancel opposite on fill</span><input id="xauCancelOpposite" type="checkbox"/></label>
@@ -696,10 +697,11 @@ function loadTradingSettings(){
     byId('xauSymbol').value=x.symbol||'XAUUSD';
     byId('xauTrendTf').value=x.trend_timeframe||'M1';
     byId('xauVolume').value=(x.volume!=null?x.volume:0.01);
-    byId('xauBuffer').value=(x.entry_buffer_atr!=null?x.entry_buffer_atr:0.25);
+    byId('xauBuffer').value=(x.entry_buffer_atr!=null?x.entry_buffer_atr:0.50);
     byId('xauReprice').value=(x.reprice_step_atr!=null?x.reprice_step_atr:0.10);
     byId('xauStop').value=(x.stop_atr!=null?x.stop_atr:1.00);
-    byId('xauTrailStart').value=(x.trail_start_atr!=null?x.trail_start_atr:0.40);
+    byId('xauTrailStart').value=(x.trail_start_atr!=null?x.trail_start_atr:0.0);
+    byId('xauTrailLock').value=(x.trail_lock_atr!=null?x.trail_lock_atr:0.05);
     byId('xauTrailDist').value=(x.trail_distance_atr!=null?x.trail_distance_atr:0.20);
     byId('xauSpread').value=(x.max_spread_atr!=null?x.max_spread_atr:0.35);
     byId('xauCancelOpposite').checked=x.cancel_opposite_on_fill!==false;
@@ -742,10 +744,11 @@ async function saveTradingSettings(){
       symbol:byId('xauSymbol').value||'XAUUSD',
       trend_timeframe:byId('xauTrendTf').value,
       volume:Number(byId('xauVolume').value)||0.01,
-      entry_buffer_atr:Number(byId('xauBuffer').value)||0.25,
+      entry_buffer_atr:Number(byId('xauBuffer').value)||0.50,
       reprice_step_atr:Number(byId('xauReprice').value)||0.10,
       stop_atr:Number(byId('xauStop').value)||1.00,
-      trail_start_atr:Number(byId('xauTrailStart').value)||0.40,
+      trail_start_atr:Number(byId('xauTrailStart').value)||0,
+      trail_lock_atr:Number(byId('xauTrailLock').value)||0,
       trail_distance_atr:Number(byId('xauTrailDist').value)||0.20,
       max_spread_atr:Number(byId('xauSpread').value)||0.35,
       cancel_opposite_on_fill:byId('xauCancelOpposite').checked,
