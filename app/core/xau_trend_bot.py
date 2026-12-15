@@ -2,8 +2,10 @@
 
 Operating model
 ---------------
-* Continuously keeps a **Buy Stop** above the market and a **Sell Stop** below it.
-  Both carry a stop-loss only (no take-profit): exits happen through the SL.
+* Continuously keeps a **Buy Stop** above the market and a **Sell Stop** below it
+  and **re-prices both as price moves**, so they always sit a fixed ATR distance
+  from the current price (a trailing scalping straddle).
+* Both carry a stop-loss only (no take-profit): exits happen through the SL.
 * Entry distance, stop distance and trailing are all expressed in ATR multiples,
   and the side aligned with the higher-timeframe trend is placed slightly closer
   while the counter-trend side is pushed further out.
@@ -20,6 +22,7 @@ the dashboard. This keeps it fully unit-testable with fakes.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from typing import Any
@@ -36,15 +39,16 @@ class XauTrendSettings:
 
     enabled: bool = False
     symbol: str = "XAUUSD"
-    trend_timeframe: str = "M15"
+    trend_timeframe: str = "M1"
     volume: float = 0.01
-    entry_buffer_atr: float = 0.30
-    counter_extra_atr: float = 0.20
-    stop_atr: float = 1.20
-    trail_start_atr: float = 0.60
-    trail_distance_atr: float = 0.35
-    min_trail_step_atr: float = 0.05
-    max_spread_atr: float = 0.25
+    entry_buffer_atr: float = 0.25
+    stop_atr: float = 1.00
+    trail_start_atr: float = 0.40
+    trail_distance_atr: float = 0.20
+    min_trail_step_atr: float = 0.03
+    max_spread_atr: float = 0.35
+    reprice_step_atr: float = 0.10
+    reprice_min_seconds: float = 1.0
     cancel_opposite_on_fill: bool = True
 
     @classmethod
@@ -82,6 +86,7 @@ class XauTrendBot:
         self.settings = settings or XauTrendSettings()
         self._trend_analyzer = TrendAnalyzer()
         self._had_position = False
+        self._last_reprice = 0.0
         self._status: dict[str, Any] = {
             "enabled": False,
             "symbol": self.settings.symbol,
@@ -97,6 +102,15 @@ class XauTrendBot:
     def is_ours(item: dict[str, Any]) -> bool:
         """True when a position/order belongs to this bot (comment tag)."""
         return str(item.get("comment", "") or "").lower().startswith(COMMENT_TAG)
+
+    @staticmethod
+    def _is_buy_order(order: dict[str, Any]) -> bool:
+        """Buy stops use even MT5 order types (2=buy_limit, 4=buy_stop)."""
+        try:
+            otype = int(order.get("type", -1))
+        except (TypeError, ValueError):
+            return False
+        return otype >= 0 and otype % 2 == 0
 
     @staticmethod
     def _atr(candles: list[Candle], period: int = 14) -> float:
@@ -174,6 +188,7 @@ class XauTrendBot:
         if not cfg.enabled:
             self._status = {
                 "enabled": False,
+                "profile": "scalping",
                 "symbol": cfg.symbol,
                 "trend": "none",
                 "action": "disabled",
@@ -220,6 +235,7 @@ class XauTrendBot:
                     if candidate > sl + min_step and candidate < bid:
                         if broker.modify_position(ticket, candidate, 0.0):
                             sl = candidate
+                            pos["sl"] = candidate
                             trail_locked = True
                             action = "trail_profit"
                         else:
@@ -236,6 +252,7 @@ class XauTrendBot:
                     if candidate < sl - min_step and candidate > ask:
                         if broker.modify_position(ticket, candidate, 0.0):
                             sl = candidate
+                            pos["sl"] = candidate
                             trail_locked = True
                             action = "trail_profit"
                         else:
@@ -244,6 +261,9 @@ class XauTrendBot:
                     action = "hold_loss"
                 else:
                     action = "waiting_for_trail"
+            if not cfg.cancel_opposite_on_fill and ours_pending:
+                # Keep the resting side(s) trailing the price as well.
+                self._reprice_orders(cfg, ours_pending, tick, spec, broker, atr)
             return self._snapshot(
                 cfg, trend, strength, atr, action,
                 ours_pos=ours_pos, ours_pending=ours_pending,
@@ -258,10 +278,22 @@ class XauTrendBot:
             ours_pending = []
             action = "rearmed"
         elif ours_pending:
-            return self._snapshot(
-                cfg, trend, strength, atr, "pending",
-                ours_pos=[], ours_pending=ours_pending, trail_locked=False,
-            )
+            buys = [o for o in ours_pending if self._is_buy_order(o)]
+            sells = [o for o in ours_pending if not self._is_buy_order(o)]
+            if len(buys) == 1 and len(sells) == 1:
+                # Both stop orders rest -> keep them trailing the current price.
+                action = self._reprice_pair(
+                    cfg, buys[0], sells[0], tick, spec, broker, atr
+                )
+                return self._snapshot(
+                    cfg, trend, strength, atr, action,
+                    ours_pos=[], ours_pending=ours_pending, trail_locked=False,
+                )
+            # Orphaned/duplicate stop orders -> clean up and re-arm a fresh pair.
+            for order in ours_pending:
+                broker.cancel_order(order.get("ticket"))
+            ours_pending = []
+            action = "rearmed"
         else:
             action = "placing"
 
@@ -294,9 +326,8 @@ class XauTrendBot:
         bid = float(tick.bid)
         ask = float(tick.ask)
         buffer = cfg.entry_buffer_atr * atr
-        extra = cfg.counter_extra_atr * atr
-        buy_price = self._round(ask + buffer + (extra if trend == "down" else 0.0), spec)
-        sell_price = self._round(bid - buffer - (extra if trend == "up" else 0.0), spec)
+        buy_price = self._round(ask + buffer, spec)
+        sell_price = self._round(bid - buffer, spec)
         stop_dist = cfg.stop_atr * atr
         volume = self._volume(spec)
         entries: list[dict[str, Any]] = []
@@ -336,6 +367,74 @@ class XauTrendBot:
             "entries_placed" if ok else "place_failed",
             ours_pos=[], ours_pending=[], trail_locked=False, entries=entries,
         )
+
+    def _reprice_pair(
+        self,
+        cfg: XauTrendSettings,
+        buy_order: dict[str, Any],
+        sell_order: dict[str, Any],
+        tick: Any,
+        spec: Any,
+        broker: Any,
+        atr: float,
+    ) -> str:
+        """Backwards-compatible pair wrapper around :meth:`_reprice_orders`."""
+        return self._reprice_orders(
+            cfg, [buy_order, sell_order], tick, spec, broker, atr
+        )
+
+    def _reprice_orders(
+        self,
+        cfg: XauTrendSettings,
+        orders: list[dict[str, Any]],
+        tick: Any,
+        spec: Any,
+        broker: Any,
+        atr: float,
+    ) -> str:
+        """Keep resting stop order(s) trailing the current price.
+
+        Each side is re-priced only when it drifts by at least
+        ``reprice_step_atr`` ATR, and not more often than
+        ``reprice_min_seconds``, so the distance stays ~constant without
+        churning the broker every tick.
+        """
+        if not orders:
+            return "pending"
+        now = time.time()
+        if (
+            cfg.reprice_min_seconds > 0
+            and (now - self._last_reprice) < cfg.reprice_min_seconds
+        ):
+            return "pending"
+        point = max(float(getattr(spec, "point", 0.01) or 0.01), 1e-9)
+        step = max(point * 2.0, cfg.reprice_step_atr * atr)
+        buffer = cfg.entry_buffer_atr * atr
+        stop_dist = cfg.stop_atr * atr
+        moved = False
+        for order in orders:
+            is_buy = self._is_buy_order(order)
+            target = self._round(
+                (float(tick.ask) + buffer) if is_buy else (float(tick.bid) - buffer),
+                spec,
+            )
+            current = float(order.get("price_open", order.get("price", 0.0)) or 0.0)
+            if abs(target - current) < step:
+                continue
+            stop = target - stop_dist if is_buy else target + stop_dist
+            if broker.modify_order(
+                order.get("ticket"),
+                price=target,
+                stop_loss=self._round(stop, spec),
+            ):
+                order["price_open"] = target
+                order["sl"] = self._round(stop, spec)
+                moved = True
+        if moved:
+            self._last_reprice = now
+            return "repriced"
+        return "pending"
+
 
     def _snapshot(
         self,
@@ -379,6 +478,7 @@ class XauTrendBot:
             )
         status: dict[str, Any] = {
             "enabled": True,
+            "profile": "scalping",
             "symbol": cfg.symbol,
             "trend": trend,
             "trend_strength": strength,

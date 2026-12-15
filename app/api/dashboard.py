@@ -185,7 +185,7 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
   <section class="card" data-card="account"><div class="card-head"><h2>Account</h2></div><div class="card-body" id="account">&ndash;</div></section>
   <section class="card" data-card="market"><div class="card-head"><h2>Market</h2></div><div class="card-body" id="market">&ndash;</div></section>
   <section class="card wide" data-card="markets"><div class="card-head"><h2>Markets (multi-symbol)</h2></div><div class="card-body"><table><thead><tr><th>Symbol</th><th>Bid</th><th>Ask</th><th>Spread</th><th>Session</th></tr></thead><tbody id="marketsBody"></tbody></table></div></section>
-  <section class="card wide" data-card="xautrend"><div class="card-head"><h2>XAUUSD Trend Bot &mdash; Buy Stop / Sell Stop + trailing SL</h2></div><div class="card-body" id="xauBody">&ndash;</div></section>
+  <section class="card wide" data-card="xautrend"><div class="card-head"><h2>XAUUSD scalping stop bot &mdash; trailing Buy Stop / Sell Stop + SL</h2></div><div class="card-body" id="xauBody">&ndash;</div></section>
   <section class="card" data-card="strategy"><div class="card-head"><h2>Strategy</h2></div><div class="card-body" id="strategy">&ndash;</div></section>
   <section class="card wide" data-card="bots"><div class="card-head"><h2>Trading Bots &mdash; live reasoning</h2></div><div class="card-body" id="botsBody"></div></section>
   <section class="card wide" data-card="weights"><div class="card-head"><h2>Strategy Optimization</h2></div><div class="card-body"><table><thead><tr><th>Bot</th><th>Strategy</th><th>Trades</th><th>Win %</th><th>Profit Factor</th><th>Expectancy</th><th>Weight</th></tr></thead><tbody id="weightsBody"></tbody></table></div></section>
@@ -287,14 +287,14 @@ table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
         <label class="row"><span>Skip uncertain</span><input id="botSellSkipUncertain" type="checkbox"/></label>
         <label class="row"><span>Counter&rarr;trend fallback</span><input id="botSellCounterFallback" type="checkbox"/></label>
       </div>
-      <div class="settings-sep">XAUUSD trend bot</div>
+      <div class="settings-sep">XAUUSD scalping stop bot</div>
       <div class="bot-block">
         <label class="row"><span>Enabled</span><input id="xauEnabled" type="checkbox"/></label>
         <label class="row"><span>Symbol</span><input id="xauSymbol" type="text" placeholder="XAUUSD"/></label>
-        <label class="row"><span>Trend timeframe</span><select id="xauTrendTf"><option>M5</option><option>M15</option><option>M30</option><option>H1</option><option>H4</option></select></label>
+        <label class="row"><span>Trend timeframe</span><select id="xauTrendTf"><option>M1</option><option>M5</option><option>M15</option><option>M30</option><option>H1</option><option>H4</option></select></label>
         <label class="row"><span>Volume (lots)</span><input id="xauVolume" type="number" min="0.01" step="0.01"/></label>
-        <label class="row"><span>Entry buffer (ATR)</span><input id="xauBuffer" type="number" min="0.05" step="0.05"/></label>
-        <label class="row"><span>Counter-trend extra (ATR)</span><input id="xauCounterExtra" type="number" min="0" step="0.05"/></label>
+        <label class="row"><span>Entry distance (ATR)</span><input id="xauBuffer" type="number" min="0.05" step="0.05"/></label>
+        <label class="row"><span>Re-price step (ATR)</span><input id="xauReprice" type="number" min="0.01" step="0.01" title="Move the resting Buy/Sell Stop only when price drifts at least this many ATR from them"/></label>
         <label class="row"><span>Stop (ATR)</span><input id="xauStop" type="number" min="0.2" step="0.1"/></label>
         <label class="row"><span>Trail start (ATR)</span><input id="xauTrailStart" type="number" min="0.1" step="0.1"/></label>
         <label class="row"><span>Trail distance (ATR)</span><input id="xauTrailDist" type="number" min="0.05" step="0.05"/></label>
@@ -694,14 +694,14 @@ function loadTradingSettings(){
     const x=s.xau_trend_settings||{};
     byId('xauEnabled').checked=!!x.enabled;
     byId('xauSymbol').value=x.symbol||'XAUUSD';
-    byId('xauTrendTf').value=x.trend_timeframe||'M15';
+    byId('xauTrendTf').value=x.trend_timeframe||'M1';
     byId('xauVolume').value=(x.volume!=null?x.volume:0.01);
-    byId('xauBuffer').value=(x.entry_buffer_atr!=null?x.entry_buffer_atr:0.30);
-    byId('xauCounterExtra').value=(x.counter_extra_atr!=null?x.counter_extra_atr:0.20);
-    byId('xauStop').value=(x.stop_atr!=null?x.stop_atr:1.20);
-    byId('xauTrailStart').value=(x.trail_start_atr!=null?x.trail_start_atr:0.60);
-    byId('xauTrailDist').value=(x.trail_distance_atr!=null?x.trail_distance_atr:0.35);
-    byId('xauSpread').value=(x.max_spread_atr!=null?x.max_spread_atr:0.25);
+    byId('xauBuffer').value=(x.entry_buffer_atr!=null?x.entry_buffer_atr:0.25);
+    byId('xauReprice').value=(x.reprice_step_atr!=null?x.reprice_step_atr:0.10);
+    byId('xauStop').value=(x.stop_atr!=null?x.stop_atr:1.00);
+    byId('xauTrailStart').value=(x.trail_start_atr!=null?x.trail_start_atr:0.40);
+    byId('xauTrailDist').value=(x.trail_distance_atr!=null?x.trail_distance_atr:0.20);
+    byId('xauSpread').value=(x.max_spread_atr!=null?x.max_spread_atr:0.35);
     byId('xauCancelOpposite').checked=x.cancel_opposite_on_fill!==false;
   }).catch(()=>{});
 }
@@ -742,12 +742,12 @@ async function saveTradingSettings(){
       symbol:byId('xauSymbol').value||'XAUUSD',
       trend_timeframe:byId('xauTrendTf').value,
       volume:Number(byId('xauVolume').value)||0.01,
-      entry_buffer_atr:Number(byId('xauBuffer').value)||0.30,
-      counter_extra_atr:Number(byId('xauCounterExtra').value)||0,
-      stop_atr:Number(byId('xauStop').value)||1.20,
-      trail_start_atr:Number(byId('xauTrailStart').value)||0.60,
-      trail_distance_atr:Number(byId('xauTrailDist').value)||0.35,
-      max_spread_atr:Number(byId('xauSpread').value)||0.25,
+      entry_buffer_atr:Number(byId('xauBuffer').value)||0.25,
+      reprice_step_atr:Number(byId('xauReprice').value)||0.10,
+      stop_atr:Number(byId('xauStop').value)||1.00,
+      trail_start_atr:Number(byId('xauTrailStart').value)||0.40,
+      trail_distance_atr:Number(byId('xauTrailDist').value)||0.20,
+      max_spread_atr:Number(byId('xauSpread').value)||0.35,
       cancel_opposite_on_fill:byId('xauCancelOpposite').checked,
     },
     account_login:byId('accountLogin').value?Number(byId('accountLogin').value):undefined,
